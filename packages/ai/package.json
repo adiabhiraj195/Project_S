@@ -1,0 +1,29 @@
+{
+  "name": "@story-engine/ai",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@aws-sdk/client-bedrock-runtime": "^3.1184.0",
+    "@langchain/anthropic": "^1.6.7",
+    "@langchain/core": "^1.5.1",
+    "@langchain/google-genai": "^2.3.8",
+    "@langchain/openai": "^1.8.6",
+    "@story-engine/contracts": "workspace:*",
+    "@story-engine/shared": "workspace:*",
+    "langsmith": "^0.14.3",
+    "zod": "^3.24.2"
+  }
+}

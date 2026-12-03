@@ -1,0 +1,520 @@
+"use client";
+
+import Link from "next/link";
+import { useParams } from "next/navigation";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AppShell } from "../../../components/AppShell";
+import { useRequireAuth } from "../../../components/AuthProvider";
+import { Breadcrumbs } from "../../../components/Breadcrumbs";
+import { HeadphonesIcon, PauseIcon, PlayIcon } from "../../../components/Icons";
+import { EpisodeStatusBadge } from "../../../components/StatusBadge";
+import { ApiClientError, apiClient } from "../../../lib/api-client";
+import type {
+  CharacterDto,
+  EpisodeDto,
+  EpisodeVersionDto,
+  PlaybackProgressDto,
+  TtsAudioStatusDto,
+} from "../../../lib/types";
+
+interface SpokenSegment {
+  sceneIndex: number;
+  sceneHeading: string;
+  beatId: string;
+  label: string;
+  text: string;
+  estimatedSeconds: number;
+  startSeconds: number;
+}
+
+export default function EpisodeReaderAndPlayerPage() {
+  const { user, loading: authLoading } = useRequireAuth();
+  const params = useParams<{ episodeId: string }>();
+  const episodeId = params.episodeId;
+
+  const [episode, setEpisode] = useState<EpisodeDto | null>(null);
+  const [versions, setVersions] = useState<EpisodeVersionDto[]>([]);
+  const [characters, setCharacters] = useState<CharacterDto[]>([]);
+  const [audioStatus, setAudioStatus] = useState<TtsAudioStatusDto | null>(null);
+  const [savedProgress, setSavedProgress] = useState<PlaybackProgressDto | null>(null);
+
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [savingProgress, setSavingProgress] = useState(false);
+
+  // Audio player state
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [playbackRate, setPlaybackRate] = useState(1);
+  const [currentPositionSec, setCurrentPositionSec] = useState(0);
+  const [activeSegmentIdx, setActiveSegmentIdx] = useState(0);
+  const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  const loadEpisodeReader = useCallback(async () => {
+    if (!episodeId) return;
+    setError(null);
+    try {
+      const [ep, verList, tts, progress] = await Promise.all([
+        apiClient.getEpisode(episodeId),
+        apiClient.listEpisodeVersions(episodeId),
+        apiClient.getEpisodeAudioStatus(episodeId),
+        apiClient.getPlaybackProgress(episodeId),
+      ]);
+      const charList = await apiClient.listCharacters(ep.universeId);
+
+      setEpisode(ep);
+      setVersions(verList);
+      setCharacters(charList);
+      setAudioStatus(tts);
+      setSavedProgress(progress);
+      if (progress) {
+        setCurrentPositionSec(Math.round(progress.positionSeconds));
+      }
+    } catch (err) {
+      setError(err instanceof ApiClientError ? err.message : "Failed to load episode reader.");
+    } finally {
+      setLoading(false);
+    }
+  }, [episodeId]);
+
+  useEffect(() => {
+    if (!user || !episodeId) return;
+    void loadEpisodeReader();
+    return () => {
+      if (timerRef.current) clearInterval(timerRef.current);
+      if (typeof window !== "undefined" && "speechSynthesis" in window) {
+        window.speechSynthesis.cancel();
+      }
+    };
+  }, [user, episodeId, loadEpisodeReader]);
+
+  const activeVersion = useMemo(() => {
+    if (!episode || versions.length === 0) return null;
+    if (episode.publishedVersionId) {
+      return versions.find((v) => v.id === episode.publishedVersionId) ?? versions[0] ?? null;
+    }
+    return versions.find((v) => v.version === episode.currentDraftVersion) ?? versions[0] ?? null;
+  }, [episode, versions]);
+
+  const charNameMap = useMemo(() => new Map(characters.map((c) => [c.id, c.name])), [characters]);
+
+  const segments = useMemo<SpokenSegment[]>(() => {
+    if (!activeVersion) return [];
+    const list: SpokenSegment[] = [];
+    let runningStart = 0;
+    const wpm = episode?.narrationWordsPerMinute ?? 145;
+
+    activeVersion.structuredContent.scenes.forEach((scene, sIdx) => {
+      for (const beat of scene.beats) {
+        if (beat.type === "dialogue" || beat.type === "narration") {
+          const words = beat.text.trim().split(/\s+/).filter(Boolean).length;
+          const secs = Math.max(2, Math.round((words / wpm) * 60));
+          const speaker =
+            beat.type === "dialogue"
+              ? (charNameMap.get(beat.speakerCharacterId) ?? beat.speakerCharacterId)
+              : "Narrator";
+          list.push({
+            sceneIndex: sIdx,
+            sceneHeading: scene.heading,
+            beatId: beat.id,
+            label: speaker,
+            text: beat.text,
+            estimatedSeconds: secs,
+            startSeconds: runningStart,
+          });
+          runningStart += secs;
+        }
+      }
+    });
+    return list;
+  }, [activeVersion, charNameMap, episode]);
+
+  const totalEstimatedSeconds = useMemo(
+    () =>
+      segments.reduce((acc, seg) => acc + seg.estimatedSeconds, 0) ||
+      (episode ? episode.durationMinutes * 60 : 60),
+    [segments, episode],
+  );
+
+  const persistProgress = useCallback(
+    async (positionSeconds: number, completed = false) => {
+      if (!episode || !activeVersion) return;
+      setSavingProgress(true);
+      try {
+        const updated = await apiClient.upsertPlaybackProgress(episode.id, {
+          episodeVersionId: activeVersion.id,
+          positionSeconds: Math.max(0, Math.round(positionSeconds)),
+          completed,
+        });
+        setSavedProgress(updated);
+      } catch {
+        // Non-fatal UI save failure
+      } finally {
+        setSavingProgress(false);
+      }
+    },
+    [episode, activeVersion],
+  );
+
+  const stopSpeech = useCallback(() => {
+    setIsPlaying(false);
+    if (timerRef.current) {
+      clearInterval(timerRef.current);
+      timerRef.current = null;
+    }
+    if (typeof window !== "undefined" && "speechSynthesis" in window) {
+      window.speechSynthesis.cancel();
+    }
+  }, []);
+
+  const speakFromIndex = useCallback(
+    (startIndex: number) => {
+      stopSpeech();
+      const segment = segments[startIndex];
+      if (!segment) return;
+
+      setActiveSegmentIdx(startIndex);
+      setCurrentPositionSec(segment.startSeconds);
+      setIsPlaying(true);
+
+      if (typeof window !== "undefined" && "speechSynthesis" in window) {
+        const queueNext = (idx: number) => {
+          const seg = segments[idx];
+          if (!seg) {
+            setIsPlaying(false);
+            void persistProgress(totalEstimatedSeconds, true);
+            return;
+          }
+          setActiveSegmentIdx(idx);
+          const utter = new SpeechSynthesisUtterance(`${seg.label}: ${seg.text}`);
+          utter.rate = playbackRate;
+          utter.onend = () => {
+            queueNext(idx + 1);
+          };
+          window.speechSynthesis.speak(utter);
+        };
+        queueNext(startIndex);
+      }
+
+      timerRef.current = setInterval(() => {
+        setCurrentPositionSec((prev) => Math.min(totalEstimatedSeconds, prev + 1));
+      }, 1000);
+    },
+    [segments, stopSpeech, playbackRate, totalEstimatedSeconds, persistProgress],
+  );
+
+  const handlePauseAndSave = async () => {
+    stopSpeech();
+    await persistProgress(currentPositionSec, false);
+  };
+
+  if (authLoading || loading) {
+    return (
+      <AppShell>
+        <p className="text-sm text-slate-300">Loading episode reader…</p>
+      </AppShell>
+    );
+  }
+
+  if (!episode) {
+    return (
+      <AppShell>
+        <div role="alert" className="rounded-xl border border-rose-500/40 bg-rose-950/60 p-6">
+          <h1 className="text-lg font-semibold text-white">Episode unavailable</h1>
+          <p className="mt-1 text-sm text-rose-200">{error ?? "Episode not found."}</p>
+          <Link href="/dashboard" className="mt-4 inline-block text-sm text-accent hover:underline">
+            ← Return to Dashboard
+          </Link>
+        </div>
+      </AppShell>
+    );
+  }
+
+  const scenes = activeVersion?.structuredContent.scenes ?? [];
+  const activeBeatId = isPlaying ? segments[activeSegmentIdx]?.beatId : null;
+
+  return (
+    <AppShell>
+      <div className="space-y-6">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <Breadcrumbs
+            items={[
+              { label: "Studio Dashboard", href: "/dashboard" },
+              { label: "Universe", href: `/universes/${episode.universeId}` },
+              { label: episode.title },
+            ]}
+          />
+          <Link
+            href={`/episodes/${episode.id}/review`}
+            className="rounded-lg border border-accent/40 bg-accent/10 px-3 py-1.5 text-xs font-semibold text-accent transition hover:bg-accent/20"
+          >
+            Open Review Studio →
+          </Link>
+        </div>
+
+        <header className="studio-card rounded-2xl p-6">
+          <div className="flex flex-wrap items-center gap-3">
+            <EpisodeStatusBadge status={episode.status} />
+            {activeVersion && (
+              <span className="rounded-md border border-borderSubtle bg-surfaceElevated px-2 py-0.5 font-mono text-xs text-slate-300">
+                v{activeVersion.version} ·{" "}
+                {activeVersion.isPublished ? "Published Canon" : "Draft Preview"}
+              </span>
+            )}
+            <span className="text-xs text-slate-400">
+              {episode.format} · {episode.durationMinutes} min
+            </span>
+          </div>
+          <h1 className="mt-3 font-editorial text-2xl font-semibold tracking-tight text-white sm:text-3xl">
+            {episode.title}
+          </h1>
+          <p className="mt-1.5 max-w-3xl text-sm text-slate-300">{episode.synopsis}</p>
+        </header>
+
+        {/* Audio-Ready Player Panel */}
+        <section
+          aria-labelledby="audio-player-heading"
+          className="studio-card space-y-4 rounded-2xl p-5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <span className="mt-0.5 rounded-lg border border-accent/30 bg-accent/10 p-2 text-accent">
+                <HeadphonesIcon className="h-4 w-4" />
+              </span>
+              <div>
+                <h2 id="audio-player-heading" className="text-sm font-semibold text-white">
+                  Audio Narration Player
+                </h2>
+                <p className="text-xs text-slate-400">
+                  {audioStatus?.configured
+                    ? `Server TTS active (${audioStatus.provider})`
+                    : "Server TTS provider not configured (TTS_PROVIDER=none) — browser Web Speech preview enabled"}
+                </p>
+              </div>
+            </div>
+            {savedProgress && (
+              <span
+                data-testid="saved-playback-badge"
+                className="rounded-lg border border-emerald-500/30 bg-emerald-950/40 px-3 py-1 font-mono text-xs text-emerald-300"
+              >
+                Saved Bookmark: {Math.round(savedProgress.positionSeconds)}s
+                {savedProgress.completed ? " (Completed)" : ""}
+              </span>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {!isPlaying ? (
+              <button
+                type="button"
+                disabled={segments.length === 0}
+                onClick={() => speakFromIndex(activeSegmentIdx)}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-4 py-1.5 text-xs font-semibold text-slate-950 transition hover:bg-accentHover disabled:opacity-50"
+              >
+                <PlayIcon className="h-3.5 w-3.5" />
+                <span>Play Narration</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void handlePauseAndSave()}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-4 py-1.5 text-xs font-semibold text-slate-950 transition hover:bg-amber-400"
+              >
+                <PauseIcon className="h-3.5 w-3.5" />
+                <span>Pause &amp; Save</span>
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={segments.length === 0 || activeSegmentIdx <= 0}
+              onClick={() => speakFromIndex(Math.max(0, activeSegmentIdx - 1))}
+              className="rounded-lg border border-borderSubtle bg-canvas px-3 py-1.5 text-xs text-slate-200 disabled:opacity-40"
+            >
+              ⏮ Prev
+            </button>
+            <button
+              type="button"
+              disabled={segments.length === 0 || activeSegmentIdx >= segments.length - 1}
+              onClick={() => speakFromIndex(Math.min(segments.length - 1, activeSegmentIdx + 1))}
+              className="rounded-lg border border-borderSubtle bg-canvas px-3 py-1.5 text-xs text-slate-200 disabled:opacity-40"
+            >
+              Next ⏭
+            </button>
+
+            <label className="ml-2 flex items-center gap-1.5 text-xs text-slate-300">
+              <span>Speed</span>
+              <select
+                aria-label="Playback Speed"
+                value={playbackRate}
+                onChange={(e) => setPlaybackRate(Number(e.target.value))}
+                className="rounded-lg border border-borderSubtle bg-canvas px-2 py-1 text-xs text-white"
+              >
+                <option value={0.85}>0.85x</option>
+                <option value={1}>1.0x</option>
+                <option value={1.25}>1.25x</option>
+                <option value={1.5}>1.5x</option>
+              </select>
+            </label>
+
+            <button
+              type="button"
+              disabled={savingProgress || !activeVersion}
+              onClick={() => void persistProgress(currentPositionSec, false)}
+              className="ml-auto rounded-lg border border-borderSubtle bg-surfaceElevated px-3 py-1.5 text-xs font-medium text-accent transition hover:border-accent"
+            >
+              {savingProgress ? "Saving…" : "Save Bookmark"}
+            </button>
+          </div>
+
+          <div className="space-y-1.5">
+            <label htmlFor="audio-scrubber" className="flex justify-between text-xs text-slate-400">
+              <span>Position: {currentPositionSec}s</span>
+              <span>Duration: {totalEstimatedSeconds}s</span>
+            </label>
+            <input
+              id="audio-scrubber"
+              type="range"
+              min={0}
+              max={Math.max(1, totalEstimatedSeconds)}
+              value={Math.min(currentPositionSec, totalEstimatedSeconds)}
+              onChange={(e) => {
+                const nextSec = Number(e.target.value);
+                setCurrentPositionSec(nextSec);
+                const idx = segments.findIndex((s, i) => {
+                  const nextSeg = segments[i + 1];
+                  return nextSec >= s.startSeconds && (!nextSeg || nextSec < nextSeg.startSeconds);
+                });
+                if (idx >= 0) setActiveSegmentIdx(idx);
+              }}
+              className="w-full"
+            />
+          </div>
+        </section>
+
+        {/* Scene Jump Navigation + Story Reader */}
+        {!activeVersion ? (
+          <div className="rounded-xl border border-borderSubtle bg-surface p-6 text-sm text-slate-400">
+            No version content generated for this episode yet.
+          </div>
+        ) : (
+          <div className="grid gap-6 md:grid-cols-4">
+            <aside className="studio-card h-fit rounded-2xl p-4 md:sticky md:top-20 md:col-span-1">
+              <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+                Scenes ({scenes.length})
+              </h2>
+              <nav aria-label="Scene" className="mt-3 space-y-1">
+                {scenes.map((scene) => (
+                  <a
+                    key={scene.id}
+                    href={`#scene-${scene.id}`}
+                    className="block rounded-lg px-2.5 py-1.5 text-xs text-slate-300 transition hover:bg-surfaceElevated hover:text-white"
+                  >
+                    {scene.sequence}. {scene.heading}
+                  </a>
+                ))}
+              </nav>
+            </aside>
+
+            <article className="studio-card space-y-10 rounded-2xl p-6 sm:p-8 md:col-span-3">
+              {scenes.map((scene) => (
+                <section key={scene.id} id={`scene-${scene.id}`} className="space-y-4">
+                  <header className="border-b border-borderSubtle pb-3">
+                    <p className="font-mono text-xs uppercase tracking-wider text-accent">
+                      Scene {scene.sequence} · {scene.time} · {scene.mood}
+                    </p>
+                    <h3 className="mt-1 font-editorial text-lg font-semibold text-white">
+                      {scene.heading}
+                    </h3>
+                    {scene.visualDescription && (
+                      <p className="mt-1 text-xs italic text-slate-400">
+                        {scene.visualDescription}
+                      </p>
+                    )}
+                  </header>
+
+                  <div className="max-w-[65ch] space-y-3.5 text-sm leading-relaxed">
+                    {scene.beats.map((beat) => {
+                      const isCurrentBeat = activeBeatId === beat.id;
+                      if (beat.type === "sound") {
+                        return (
+                          <p
+                            key={beat.id}
+                            className="rounded-md bg-sky-950/30 px-3 py-1.5 font-mono text-xs text-sky-300"
+                          >
+                            [SFX · {beat.category.toUpperCase()}: {beat.soundCue}]
+                          </p>
+                        );
+                      }
+                      if (beat.type === "music") {
+                        return (
+                          <p
+                            key={beat.id}
+                            className="rounded-md bg-purple-950/30 px-3 py-1.5 font-mono text-xs text-purple-300"
+                          >
+                            [MUSIC: {beat.cue}]
+                          </p>
+                        );
+                      }
+                      if (beat.type === "transition") {
+                        return (
+                          <p
+                            key={beat.id}
+                            className="py-1 font-mono text-xs uppercase tracking-widest text-slate-400"
+                          >
+                            {beat.transitionType}
+                          </p>
+                        );
+                      }
+                      if (beat.type === "action") {
+                        return (
+                          <p key={beat.id} className="italic text-slate-300">
+                            {beat.description}
+                          </p>
+                        );
+                      }
+                      if (beat.type === "narration") {
+                        return (
+                          <p
+                            key={beat.id}
+                            className={`rounded-lg px-2 py-1 text-slate-100 ${
+                              isCurrentBeat ? "border-l-2 border-accent bg-accent/10" : ""
+                            }`}
+                          >
+                            {beat.delivery ? (
+                              <span className="mr-1.5 font-mono text-xs text-slate-400">
+                                ({beat.delivery})
+                              </span>
+                            ) : null}
+                            {beat.text}
+                          </p>
+                        );
+                      }
+                      const speakerName =
+                        charNameMap.get(beat.speakerCharacterId) ?? beat.speakerCharacterId;
+                      return (
+                        <div
+                          key={beat.id}
+                          className={`rounded-xl border p-3.5 transition ${
+                            isCurrentBeat
+                              ? "border-accent bg-accent/10"
+                              : "border-borderSubtle/80 bg-canvas"
+                          }`}
+                        >
+                          <p className="font-mono text-xs font-semibold uppercase tracking-wide text-accent">
+                            {speakerName}
+                            {beat.delivery ? ` [${beat.delivery}]` : ""}
+                            {beat.emotion ? ` · ${beat.emotion}` : ""}
+                          </p>
+                          <p className="mt-1.5 text-white">{beat.text}</p>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </section>
+              ))}
+            </article>
+          </div>
+        )}
+      </div>
+    </AppShell>
+  );
+}

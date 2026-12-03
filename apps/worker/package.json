@@ -1,0 +1,32 @@
+{
+  "name": "@story-engine/worker",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/worker.js",
+  "scripts": {
+    "dev": "tsx watch --env-file-if-exists=../../.env src/worker.ts",
+    "build": "tsc -p tsconfig.build.json",
+    "start": "node --env-file-if-exists=../../.env dist/worker.js",
+    "start:e2e": "tsx --env-file-if-exists=../../.env src/testing/e2e-worker.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@langchain/core": "^1.5.1",
+    "@langchain/langgraph": "^1.7.7",
+    "@langchain/langgraph-checkpoint-postgres": "^1.2.0",
+    "@story-engine/ai": "workspace:*",
+    "@story-engine/contracts": "workspace:*",
+    "@story-engine/database": "workspace:*",
+    "@story-engine/domain": "workspace:*",
+    "@story-engine/shared": "workspace:*",
+    "bullmq": "^5.50.0",
+    "ioredis": "^5.6.1",
+    "langsmith": "^0.14.3",
+    "pg": "^8.15.6",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@types/pg": "^8.11.13"
+  }
+}

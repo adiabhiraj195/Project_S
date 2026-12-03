@@ -1,0 +1,401 @@
+import { describe, expect, it } from "vitest";
+import {
+  arcCreationInputSchema,
+  characterRelationshipSchema,
+  continuityReportSchema,
+  createRelationshipRequestSchema,
+  episodeGenerationRequestSchema,
+  generationJobPayloadSchema,
+  proposedMemoryChangeSchema,
+  qualityEvaluationSchema,
+  registerRequestSchema,
+  reviewActionRequestSchema,
+  storyArcPlanSchema,
+  structuredEpisodeSchema,
+  universeBibleSchema,
+  universeCreationInputSchema,
+} from "../src/index.js";
+
+const SAMPLE_UUID_1 = "11111111-1111-4111-8111-111111111111";
+const SAMPLE_UUID_2 = "22222222-2222-4222-8222-222222222222";
+const SAMPLE_UUID_3 = "33333333-3333-4333-8333-333333333333";
+
+describe("contracts: auth & universe", () => {
+  it("validates registration input and rejects short password", () => {
+    const valid = registerRequestSchema.safeParse({
+      email: "Creator@Example.COM",
+      password: "strong-password-123",
+      displayName: "Mira Vance",
+    });
+    expect(valid.success).toBe(true);
+    if (valid.success) {
+      expect(valid.data.email).toBe("creator@example.com");
+    }
+
+    const invalid = registerRequestSchema.safeParse({
+      email: "not-an-email",
+      password: "short",
+      displayName: "",
+    });
+    expect(invalid.success).toBe(false);
+  });
+
+  it("validates universe creation input and full universe bible", () => {
+    const input = universeCreationInputSchema.safeParse({
+      concept: "A subterranean railway network powered by resonant crystals.",
+      genre: "Speculative Mystery",
+      subgenres: ["Audio Noir", "Gaslamp"],
+      tone: "Atmospheric and tense",
+      targetAudience: "Adult",
+      contentBoundaries: {
+        ageRating: "TV-14",
+        exclusions: ["Graphic gore"],
+      },
+    });
+    expect(input.success).toBe(true);
+
+    const bible = universeBibleSchema.safeParse({
+      schemaVersion: 1,
+      name: "The Echo Line",
+      description: "Subterranean railway mystery world.",
+      premise: "Signals carry memories across abandoned stations.",
+      genre: "Speculative Mystery",
+      tone: "Atmospheric",
+      targetAudience: "Adult",
+      contentBoundaries: { ageRating: "TV-14", exclusions: [] },
+      worldOverview: "A vast buried transit lattice beneath a flooded coast.",
+      geographySummary: "Seven concentric rail rings.",
+      historyAndTimeline: {
+        summary: "Built a century ago before the Great Silence.",
+        eras: [
+          {
+            id: "era_001",
+            eraName: "The Excavation",
+            timeframe: "Year 0-40",
+            summary: "Construction of the rings.",
+            keyEvents: ["First crystal resonance discovered"],
+          },
+        ],
+      },
+      societyAndCulture: "Guild dispatchers govern station lighting and rations.",
+      factions: [
+        {
+          id: "fac_001",
+          name: "Signal Guild",
+          description: "Custodians of the telegraph switches.",
+          goals: ["Maintain schedule order"],
+        },
+      ],
+      powerOrTechSystems: {
+        name: "Acoustic Resonance",
+        overview: "Crystals store and replay sound waves under pressure.",
+        limitations: ["Shatters when over-amplified"],
+        costs: ["Listener tinnitus and memory bleed"],
+      },
+      centralConflicts: ["The outer stations are disappearing off the timetable."],
+      worldRules: [
+        {
+          id: "rule_001",
+          title: "Crystal Feedback Limit",
+          description: "Continuous playback beyond ten minutes fractures the crystal.",
+          category: "Technology",
+          constraintType: "limited",
+          severity: "hard",
+          examples: ["Station 4 relay cracked during the winter flood."],
+        },
+      ],
+      locations: [
+        {
+          id: "loc_001",
+          name: "Station Nine",
+          description: "Flooded junction lit by amber lanterns.",
+          region: "Middle Ring",
+        },
+      ],
+      characters: [
+        {
+          id: "char_001",
+          name: "Mira Hale",
+          role: "Night Dispatcher",
+          profile: {
+            personalityTraits: ["Observant", "Guarded"],
+            motivations: ["Find her missing brother"],
+          },
+          voiceProfile: {
+            voiceDescription: "Measured, calm contralto with crisp diction.",
+          },
+        },
+      ],
+      relationships: [],
+    });
+    expect(bible.success).toBe(true);
+  });
+
+  it("rejects self-referencing relationship requests", () => {
+    const res = createRelationshipRequestSchema.safeParse({
+      sourceCharacterId: "char_001",
+      targetCharacterId: "char_001",
+      relationshipType: "rival",
+      description: "Cannot relate to self",
+      currentState: {
+        trustLevel: "neutral",
+        status: "active",
+        summary: "Invalid",
+      },
+    });
+    expect(res.success).toBe(false);
+
+    const valid = characterRelationshipSchema.safeParse({
+      id: "rel_001",
+      sourceCharacterId: "char_001",
+      targetCharacterId: "char_002",
+      scopeType: "UNIVERSE",
+      relationshipType: "estranged siblings",
+      description: "Separated during the flooding of Station Four.",
+      isSymmetric: true,
+      currentState: {
+        trustLevel: "cautious",
+        status: "estranged",
+        summary: "Haven't spoken in four years.",
+        tensions: ["Unresolved disappearance"],
+      },
+    });
+    expect(valid.success).toBe(true);
+  });
+});
+
+describe("contracts: story arc & roadmap", () => {
+  it("validates flexible phases and roadmap items", () => {
+    const arcInput = arcCreationInputSchema.safeParse({
+      universeId: SAMPLE_UUID_1,
+      concept: "Tracing the ghost signal from Station Nine to the core vault.",
+      targetEpisodeCount: 4,
+    });
+    expect(arcInput.success).toBe(true);
+
+    const plan = storyArcPlanSchema.safeParse({
+      schemaVersion: 1,
+      name: "Frequency Nine",
+      synopsis: "Mira follows an impossible broadcast.",
+      centralConflict: "The Guild wants the relay silenced before inspection.",
+      theme: "Memory vs erasure",
+      tone: "Noir mystery",
+      stakes: "The entire outer ring loses oxygen routing.",
+      mainDramaticQuestion: "Who is still broadcasting from Station Nine?",
+      beginningState: "Mira intercepts a coded tone.",
+      middleState: "The Guild seals the transit gate.",
+      endState: "The archive lock is opened.",
+      phases: [
+        {
+          id: "phase_1",
+          name: "Signal Discovery",
+          sequence: 1,
+          description: "Establish the anomaly.",
+          objectives: ["Decode the first transmission"],
+        },
+        {
+          id: "phase_2",
+          name: "Descent",
+          sequence: 2,
+          description: "Breach the closed tunnels.",
+          objectives: ["Reach Station Nine"],
+        },
+      ],
+      milestones: [
+        {
+          id: "ms_1",
+          title: "Decode Broadcast",
+          description: "Identify the voice in the static.",
+          sequence: 1,
+        },
+      ],
+      roadmap: [
+        {
+          id: "ep_item_1",
+          sequence: 1,
+          title: "The Last Signal",
+          premise: "An unscheduled bell rings at midnight.",
+          objective: "Hook the mystery and introduce Mira's dilemma.",
+          expectedPayoff: "Mira recognizes her brother's cadence.",
+          endingType: "reveal",
+          estimatedDurationMinutes: 8,
+        },
+      ],
+    });
+    expect(plan.success).toBe(true);
+  });
+});
+
+describe("contracts: episodes, evaluation, memory & workflows", () => {
+  it("enforces standalone vs arc_dependent episode rules", () => {
+    const standaloneValid = episodeGenerationRequestSchema.safeParse({
+      universeId: SAMPLE_UUID_1,
+      episodeType: "standalone",
+      prompt: "A quiet maintenance shift goes sideways.",
+    });
+    expect(standaloneValid.success).toBe(true);
+
+    const standaloneInvalidWithArc = episodeGenerationRequestSchema.safeParse({
+      universeId: SAMPLE_UUID_1,
+      storyArcId: SAMPLE_UUID_2,
+      episodeType: "standalone",
+      prompt: "Should reject standalone with arc ID.",
+    });
+    expect(standaloneInvalidWithArc.success).toBe(false);
+
+    const arcDependentMissingArc = episodeGenerationRequestSchema.safeParse({
+      universeId: SAMPLE_UUID_1,
+      episodeType: "arc_dependent",
+      prompt: "Missing arc ID.",
+    });
+    expect(arcDependentMissingArc.success).toBe(false);
+  });
+
+  it("validates structured scenes and discriminated beats", () => {
+    const validEpisode = structuredEpisodeSchema.safeParse({
+      schemaVersion: 1,
+      episodeTitle: "The Last Signal",
+      synopsis: "Mira intercepts a forbidden broadcast.",
+      format: "audio_drama",
+      scenes: [
+        {
+          id: "scene_001",
+          sequence: 1,
+          heading: "INT. DISPATCH BOOTH — NIGHT",
+          locationId: "loc_001",
+          time: "night",
+          mood: "suspenseful",
+          visualDescription: "Condensation streaks across brass dials.",
+          charactersPresent: ["char_001"],
+          beats: [
+            {
+              id: "beat_001",
+              type: "sound",
+              category: "ambience",
+              soundCue: "Steady rain on steel",
+            },
+            { id: "beat_002", type: "action", description: "Mira leans toward the speaker." },
+            {
+              id: "beat_003",
+              type: "dialogue",
+              speakerCharacterId: "char_001",
+              delivery: "low, measured",
+              text: "Station Nine has been offline for six years.",
+            },
+          ],
+          soundDesign: ["Rain", "Relay hum"],
+          transition: "hard_cut",
+        },
+      ],
+    });
+    expect(validEpisode.success).toBe(true);
+
+    const invalidBeat = structuredEpisodeSchema.safeParse({
+      schemaVersion: 1,
+      episodeTitle: "Bad",
+      synopsis: "Bad beat",
+      format: "prose",
+      scenes: [
+        {
+          id: "scene_001",
+          sequence: 1,
+          heading: "INT. ROOM",
+          time: "day",
+          mood: "calm",
+          visualDescription: "Empty room",
+          beats: [{ id: "b1", type: "dialogue", text: "Missing speaker ID" }],
+        },
+      ],
+    });
+    expect(invalidBeat.success).toBe(false);
+  });
+
+  it("validates quality evaluation, continuity report, proposals, and jobs", () => {
+    const evalResult = qualityEvaluationSchema.safeParse({
+      schemaVersion: 1,
+      overallScore: 8.5,
+      dimensionScores: {
+        hookStrength: 9,
+        narrativeCoherence: 8,
+        emotionalImpact: 8,
+        dialogueQuality: 9,
+        characterConsistency: 9,
+        pacing: 8,
+        visualizability: 8,
+        audioSuitability: 9,
+        payoff: 8,
+        continuity: 9,
+        originality: 8,
+        roadmapFulfillment: 9,
+      },
+      findings: [
+        {
+          id: "f1",
+          dimension: "pacing",
+          severity: "suggestion",
+          message: "Consider slightly shorter exposition in opening beat.",
+          recommendedRevision: "Trim two sentences before the cue.",
+          evidence: [{ sceneId: "scene_001", beatId: "beat_002" }],
+        },
+      ],
+      passed: true,
+      passReason: "All thresholds met without continuity blockers.",
+      wordCountAssessment: {
+        targetWordCount: 1015,
+        minimumWords: 914,
+        maximumWords: 1117,
+        actualWords: 1020,
+        withinTolerance: true,
+      },
+    });
+    expect(evalResult.success).toBe(true);
+
+    const continuity = continuityReportSchema.safeParse({
+      schemaVersion: 1,
+      passed: false,
+      blockerCount: 1,
+      warningCount: 0,
+      suggestionCount: 0,
+      findings: [
+        {
+          id: "c1",
+          checkType: "deterministic",
+          category: "speaker_reference",
+          severity: "blocker",
+          message: "Unknown character ID referenced in dialogue.",
+          evidence: [{ sceneId: "scene_001", beatId: "beat_003" }],
+        },
+      ],
+    });
+    expect(continuity.success).toBe(true);
+
+    const proposal = proposedMemoryChangeSchema.safeParse({
+      id: "prop_001",
+      changeType: "CHARACTER_KNOWLEDGE_CHANGE",
+      scope: "ARC",
+      targetEntityType: "character",
+      targetEntityId: SAMPLE_UUID_2,
+      proposal: { knowledgeState: "knows", factSummary: "Signal came from Sector 9" },
+      evidence: [{ sceneId: "scene_001", beatId: "beat_003" }],
+      rationale: "Mira directly heard the station identifier on the tape.",
+      confidence: 0.94,
+    });
+    expect(proposal.success).toBe(true);
+
+    const job = generationJobPayloadSchema.safeParse({
+      runId: SAMPLE_UUID_1,
+      userId: SAMPLE_UUID_2,
+      workflowType: "episode",
+      idempotencyKey: "idem-1",
+    });
+    expect(job.success).toBe(true);
+
+    const review = reviewActionRequestSchema.safeParse({
+      draftVersion: 2,
+      decision: "approve",
+      approvedProposalIds: [SAMPLE_UUID_3],
+      rejectedProposalIds: [],
+    });
+    expect(review.success).toBe(true);
+  });
+});

@@ -1,0 +1,822 @@
+import http from "node:http";
+import { PostgresSaver } from "@langchain/langgraph-checkpoint-postgres";
+import { Redis } from "ioredis";
+import type { z } from "zod";
+import {
+  configureLangSmithFromEnv,
+  DeterministicTestEmbeddingProvider,
+  type ChatModelProvider,
+  type StructuredGenerationRequest,
+  type StructuredGenerationResult,
+  type TextGenerationRequest,
+  type TextGenerationResult,
+  validateOrRepairStructuredOutput,
+} from "@story-engine/ai";
+import {
+  checkDatabaseConnection,
+  createPgPool,
+  createPrismaClient,
+  createRepositoryRegistry,
+  PrismaUnitOfWork,
+} from "@story-engine/database";
+import { StoryMemoryService } from "@story-engine/domain";
+import { createLogger, loadWorkerEnv } from "@story-engine/shared";
+import { startWorkerRuntime } from "../worker.js";
+import { ArcWorkflowExecutor } from "../workflows/arc-workflow.js";
+import { EpisodeWorkflowExecutor } from "../workflows/episode-workflow.js";
+import { UniverseWorkflowExecutor } from "../workflows/universe-workflow.js";
+
+function extractCharacterIdsFromPrompt(userPrompt: string): string[] {
+  const matches = userPrompt.matchAll(
+    /"id"\s*:\s*"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"/gi,
+  );
+  const seen = new Set<string>();
+  for (const m of matches) {
+    if (m[1]) seen.add(m[1]);
+  }
+  return Array.from(seen);
+}
+
+function extractJsonSectionIds(userPrompt: string, keyName: string): string[] {
+  const idx = userPrompt.indexOf(`"${keyName}"`);
+  const slice = idx >= 0 ? userPrompt.slice(idx, idx + 4000) : userPrompt;
+  return extractCharacterIdsFromPrompt(slice);
+}
+
+function extractNumberFromPrompt(userPrompt: string, keyName: string, fallback: number): number {
+  const match = new RegExp(`"${keyName}"\\s*:\\s*(\\d+)`).exec(userPrompt);
+  return match?.[1] ? Number(match[1]) : fallback;
+}
+
+function buildFillerWords(count: number, seedPhrase: string): string {
+  const tokens = seedPhrase.split(/\s+/).filter(Boolean);
+  const out: string[] = [];
+  for (let i = 0; i < count; i += 1) {
+    out.push(tokens[i % tokens.length] ?? "signal");
+  }
+  return out.join(" ");
+}
+
+function buildDeterministicE2EResponses(
+  promptId: string,
+  request: StructuredGenerationRequest<z.ZodTypeAny>,
+): unknown {
+  switch (promptId) {
+    case "universe.world-concept.v1":
+      return {
+        name: "Tideglass Archipelago",
+        description: "Mist-veiled volcanic islands linked by brass resonance beacons.",
+        premise:
+          "Lighthouse keepers guard maritime lanes using harmonic fog-lenses until an ancient signal disrupts every compass.",
+        emotionalPalette: ["mysterious", "resonant", "urgent"],
+        worldOverview:
+          "Seven basalt peaks encircle a roaring strait where sound carries farther than sight.",
+      };
+    case "universe.world-systems.v1":
+      return {
+        geographySummary: "Basalt sea stacks separated by whirlpool-ridden tidal narrows.",
+        historyAndTimeline: {
+          summary: "Founded two centuries ago by the Brass Lens Charter.",
+          eras: [
+            {
+              id: "era_charter",
+              eraName: "Charter Founding",
+              timeframe: "Year 1-80",
+              summary: "First resonance lighthouse ignited.",
+              keyEvents: ["Erection of North Spire"],
+            },
+          ],
+        },
+        societyAndCulture: "Islanders measure time by bell shifts and tide tables.",
+        factions: [
+          {
+            id: "fac_keepers",
+            name: "Guild of Keepers",
+            description: "Custodians of harbor acoustics and signal lanterns.",
+            goals: ["Maintain safe shipping channels"],
+          },
+        ],
+        powerOrTechSystems: {
+          name: "Harmonic Optics",
+          overview: "Tuned glass resonators focus foghorn vibrations and lantern beams.",
+          limitations: ["Shatters under dissonant storm frequencies"],
+          costs: ["Requires rare volcanic quartz tuning forks"],
+        },
+        locations: [
+          {
+            id: "loc_north_spire",
+            name: "North Spire Lighthouse",
+            description: "Wind-carved tower overlooking the main shipping trench.",
+            region: "Outer Narrows",
+            attributes: {
+              atmosphere: "Salt spray and humming brass",
+              notableFeatures: ["Rotating prism gallery"],
+              hazards: ["Lightning strikes"],
+              audioAmbienceHints: ["Deep foghorn", "Crashing waves", "Glass hum"],
+            },
+            status: "active",
+            version: 1,
+          },
+        ],
+      };
+    case "universe.world-rules.v1":
+      return {
+        worldRules: [
+          {
+            id: "rule_harmonic_limit",
+            title: "Quartz Resonance Ceiling",
+            description: "Resonators crack if pulsed beyond three continuous chimes.",
+            category: "Harmonic Optics",
+            constraintType: "limited",
+            severity: "hard",
+            examples: ["Tower Three fractured during the Storm of 142"],
+            isCanonical: false,
+            version: 1,
+          },
+          {
+            id: "rule_eclipse_silence",
+            title: "Dead Tide Silence",
+            description: "Harmonic lenses emit zero carrier wave at dead slack water.",
+            category: "Oceanic Law",
+            constraintType: "impossible",
+            severity: "hard",
+            examples: ["Ships drop anchor every dead tide"],
+            isCanonical: false,
+            version: 1,
+          },
+        ],
+        centralConflicts: ["Smugglers are broadcasting counterfeit harbor tones."],
+        centralMysteries: ["What sank beneath the Old Bell Shoal thirty winters ago?"],
+      };
+    case "universe.character-architect.v1":
+      return {
+        characters: [
+          {
+            id: "char_cora",
+            name: "Cora Vance",
+            aliases: ["Spire Watch"],
+            role: "Senior Signalist",
+            profile: {
+              personalityTraits: ["Methodical", "Stubborn"],
+              motivations: ["Protect North Spire"],
+              goals: ["Decode the phantom tone"],
+              fears: ["Becoming stranded in blackout fog"],
+              weaknessesAndLimitations: ["Partial hearing loss in left ear"],
+              skillsAndAbilities: ["Morse light signaling", "Acoustic triangulation"],
+              secrets: ["Hiding an unsigned guild charter"],
+              valuesAndBeliefs: ["Every bell rings for living crews"],
+            },
+            voiceProfile: {
+              voiceDescription: "Crisp, steady alto with measured naval phrasing.",
+            },
+            currentState: {
+              locationId: "loc_north_spire",
+              physicalCondition: "healthy",
+              emotionalState: "alert",
+              possessions: ["Brass tuning fork"],
+              injuries: [],
+              activeGoals: ["Verify tonight's logbook"],
+            },
+            status: "active",
+            version: 1,
+          },
+          {
+            id: "char_maren",
+            name: "Maren Sato",
+            aliases: [],
+            role: "Harbor Cartographer",
+            profile: {
+              personalityTraits: ["Inquisitive", "Guarded"],
+              motivations: ["Chart the sunken shoals"],
+              goals: ["Recover lost soundings"],
+              fears: ["Guild censorship"],
+              weaknessesAndLimitations: ["Distrusts authority"],
+              skillsAndAbilities: ["Hydrography", "Cipher reading"],
+              secrets: ["Recorded the phantom beacon on wax cylinder"],
+              valuesAndBeliefs: ["Truth belongs in open charts"],
+            },
+            voiceProfile: {
+              voiceDescription: "Calm, dry contralto that quickens when excited.",
+            },
+            currentState: {
+              locationId: "loc_north_spire",
+              physicalCondition: "healthy",
+              emotionalState: "cautious",
+              possessions: ["Wax cylinder recorder"],
+              injuries: [],
+              activeGoals: ["Compare tide charts with Cora"],
+            },
+            status: "active",
+            version: 1,
+          },
+        ],
+      };
+    case "universe.relationship-architect.v1":
+      return {
+        relationships: [
+          {
+            id: "rel_cora_maren",
+            sourceCharacterId: "char_cora",
+            targetCharacterId: "char_maren",
+            scopeType: "UNIVERSE",
+            scopeId: null,
+            relationshipType: "reluctant_allies",
+            description: "Former academy classmates now divided by guild loyalty.",
+            isSymmetric: true,
+            currentState: {
+              trustLevel: "cautious",
+              status: "reconnecting",
+              summary: "Need each other to trace the counterfeit harbor signal.",
+              tensions: ["Unreported cylinder recording"],
+            },
+            version: 1,
+          },
+        ],
+      };
+    case "universe.validator.v1":
+      return {
+        passed: true,
+        issues: [],
+      };
+    case "arc.narrative-planner.v1":
+      return {
+        name: "The Phantom Signal",
+        synopsis: "Keepers trace an illegal harmonic broadcast interfering with harbor navigation.",
+        centralConflict: "An underground syndicate hijacks dormant beacon resonators.",
+        theme: "Trust vs Guild Secrecy",
+        tone: "Suspenseful audio investigation",
+        stakes: "Shipping fleet collision during winter fog",
+        mainDramaticQuestion: "Can Cora and Maren expose the phantom signal before solstice tide?",
+        beginningState: "First false chime knocks a cutter off course.",
+        middleState: "Encrypted cylinders reveal inside guild sabotage.",
+        endState: "Rogue transmitter silenced and charter reformed.",
+        phases: [
+          {
+            id: "phase_discovery",
+            name: "Signal Anomaly",
+            sequence: 1,
+            description: "First anomalous broadcasts recorded.",
+            objectives: ["Log the phantom chime"],
+          },
+          {
+            id: "phase_reckoning",
+            name: "Reckoning Tide",
+            sequence: 2,
+            description: "Confrontation at the sunken shoal.",
+            objectives: ["Shut down the illicit resonator"],
+          },
+        ],
+      };
+    case "arc.character-journeys.v1": {
+      const charIds = extractCharacterIdsFromPrompt(request.userPrompt);
+      return {
+        characterJourneys: charIds.slice(0, 2).map((charId, idx) => ({
+          characterId: charId,
+          startingState: idx === 0 ? "Rule-bound signal keeper" : "Skeptical archivist",
+          arcTrajectory: "Learns to share suppressed evidence with former rival",
+          keyTurningPoints: ["Finds cylinder evidence in Tower Four"],
+          intendedEndingState: "Co-signs reformed beacon oversight charter",
+        })),
+      };
+    }
+    case "arc.conflicts-mysteries.v1":
+      return {
+        primaryAntagonists: ["Harbor Syndicate"],
+        secondaryAntagonists: ["Bribed Lighthouse Inspector"],
+        majorRevelations: ["Tower Four was silenced to conceal the siphon array."],
+        unresolvedPlotThreads: [
+          {
+            id: "thread_siphon",
+            title: "Submarine Cable Origin",
+            description: "Where does the deep-water copper line connect?",
+            status: "active",
+            introducedByEpisodeId: null,
+            resolvedByEpisodeId: null,
+            metadata: {},
+          },
+        ],
+      };
+    case "arc.milestones.v1":
+      return {
+        milestones: [
+          {
+            id: "mile_beacon_log",
+            title: "Encrypted Log Decoded",
+            description: "Acoustic triangulation pins false beacon to Old Bell Shoal.",
+            phaseId: "phase_discovery",
+            sequence: 1,
+            requiredConditions: ["Cylinder recovered"],
+            outcomes: ["Coordinates pinned"],
+          },
+          {
+            id: "mile_shoal_shutoff",
+            title: "Phantom Relay Disabled",
+            description: "Keepers sever power during dead slack water.",
+            phaseId: "phase_reckoning",
+            sequence: 2,
+            requiredConditions: ["Coordinates pinned"],
+            outcomes: ["Safe shipping lane restored"],
+          },
+        ],
+      };
+    case "arc.roadmap-generator.v1": {
+      const charIds = extractCharacterIdsFromPrompt(request.userPrompt);
+      return {
+        roadmap: [
+          {
+            id: "ep_1",
+            sequence: 1,
+            title: "False Chime at Dusk",
+            premise: "A merchant cutter nearly grounds on an unauthorized fog-chime.",
+            objective: "Triangulate the counterfeit acoustic bearing",
+            requiredSetup: ["North Spire watch log"],
+            expectedPayoff: "Triangulation points to abandoned Tower Four",
+            dependencies: [],
+            focusCharacterIds: charIds.slice(0, 1),
+            plotThreadIds: ["thread_siphon"],
+            expectedCharacterDevelopment: "Cora doubts official guild charts.",
+            endingType: "reveal",
+            estimatedDurationMinutes: 7,
+            status: "planned",
+          },
+          {
+            id: "ep_2",
+            sequence: 2,
+            title: "The Sunken Relay",
+            premise: "Cora and Maren dive into Old Bell Shoal before tide turnaround.",
+            objective: "Disable the rogue harmonic beacon",
+            requiredSetup: ["Tower Four coordinates"],
+            expectedPayoff: "Phantom signal ends and syndicate financier identified",
+            dependencies: ["ep_1"],
+            focusCharacterIds: charIds.slice(0, 2),
+            plotThreadIds: ["thread_siphon"],
+            expectedCharacterDevelopment: "Maren and Cora rebuild reluctant trust.",
+            endingType: "closure",
+            estimatedDurationMinutes: 8,
+            status: "planned",
+          },
+        ],
+      };
+    }
+    case "arc.validator.v1":
+      return {
+        passed: true,
+        issues: [],
+      };
+    case "episode.narrative-state-analyzer.v1":
+      return {
+        currentPositionSummary: "Keepers are preparing evening beacon triangulation.",
+        openPlotThreads: ["Locate source of anomalous harbor signal"],
+        characterKnowledgeConstraints: ["Keepers do not yet know who financed the rogue chime."],
+        requiredCanonConstraints: ["Harmonic lenses fail at dead slack water."],
+        unresolvedMysteries: ["What lies beneath Old Bell Shoal?"],
+      };
+    case "episode.episode-planner.v1":
+      return {
+        episodeTitle: "Echoes Across the Narrows",
+        synopsis: "Cora and Maren capture a second phantom chime during storm watch.",
+        objective: "Record exact harmonic pitch before dead tide begins",
+        hook: "Salt spray rattles the prism shutters as a rogue bell rings twice from the shoal.",
+        emotionalProgression: ["watchful", "urgent", "determined"],
+        keyBeats: [
+          "Acoustic spike interrupts watch rotation",
+          "Wax cylinder records harmonic overtone",
+          "Keepers lock triangulation coordinates",
+        ],
+        endingType: "reveal",
+        endingSummary: "Triangulation needle settles on submerged Tower Four.",
+      };
+    case "episode.scene-architect.v1": {
+      const charIds = extractJsonSectionIds(request.userPrompt, "characters");
+      const locIds = extractJsonSectionIds(request.userPrompt, "locations");
+      const targetWordCount = extractNumberFromPrompt(request.userPrompt, "targetWordCount", 290);
+      return {
+        scenes: [
+          {
+            id: "sc_1",
+            sequence: 1,
+            heading: "INT. NORTH SPIRE LANTERN GALLERY — NIGHT",
+            locationId: locIds[0] ?? null,
+            time: "Late Evening",
+            mood: "Tense",
+            charactersPresent: charIds.slice(0, 2),
+            purpose: "Detect the anomalous acoustic carrier wave before dead tide",
+            keyActions: ["Adjust tuning fork array", "Spin wax cylinder recorder"],
+            soundDesignHints: ["Wind whistling past brass vents", "Twin harbor bell chimes"],
+            estimatedWords: targetWordCount,
+          },
+        ],
+        totalEstimatedWords: targetWordCount,
+      };
+    }
+    case "episode.scene-writer.v1": {
+      const charIds = extractJsonSectionIds(request.userPrompt, "characters");
+      const locIds = extractJsonSectionIds(request.userPrompt, "locations");
+      const targetWords = extractNumberFromPrompt(request.userPrompt, "targetWordCount", 290);
+      const speakerA = charIds[0] ?? "char_cora";
+      const speakerB = charIds[1] ?? speakerA;
+      const narWords = Math.max(20, Math.round(targetWords * 0.45));
+      const dlgAWords = Math.max(15, Math.round((targetWords - narWords) * 0.55));
+      const dlgBWords = Math.max(15, targetWords - narWords - dlgAWords);
+      return {
+        schemaVersion: 1,
+        episodeTitle: "Echoes Across the Narrows",
+        synopsis: "Cora and Maren lock coordinates on the counterfeit beacon.",
+        format: request.userPrompt.includes('"format": "prose"')
+          ? "prose"
+          : request.userPrompt.includes('"format": "screenplay"')
+            ? "screenplay"
+            : request.userPrompt.includes('"format": "narration_script"')
+              ? "narration_script"
+              : "audio_drama",
+        scenes: [
+          {
+            id: "sc_1",
+            sequence: 1,
+            heading: "INT. NORTH SPIRE LANTERN GALLERY — NIGHT",
+            locationId: locIds[0] ?? null,
+            environment: "Humid salt-crusted brass gallery overlooking storm swells",
+            time: "Late Evening",
+            mood: "Suspenseful",
+            visualDescription: "Lantern prisms rotate steadily through thick grey sea mist.",
+            continuityNotes: ["Standard watch equipment operational before dead tide."],
+            charactersPresent: charIds.slice(0, 2),
+            soundDesign: ["Harbor foghorn", "Glass prism hum"],
+            transition: "Cut",
+            beats: [
+              {
+                id: "b_sfx",
+                type: "sound",
+                category: "ambience",
+                soundCue: "Deep foghorn echoing across basalt cliffs",
+                intensity: "moderate",
+              },
+              {
+                id: "b_nar",
+                type: "narration",
+                text: buildFillerWords(
+                  narWords,
+                  "Lantern glass hums beneath freezing rain while brass calipers tremble across sea charts.",
+                ),
+                delivery: "steady urgent narration",
+              },
+              {
+                id: "b_dlg",
+                type: "dialogue",
+                speakerCharacterId: speakerA,
+                text: buildFillerWords(
+                  dlgAWords,
+                  "Wait there Maren watch the tuning fork bearing it locked straight toward submerged Tower Four!",
+                ),
+                delivery: "urgent whisper over storm wind",
+                emotion: "focused",
+              },
+              {
+                id: "b_dlg_2",
+                type: "dialogue",
+                speakerCharacterId: speakerB,
+                text: buildFillerWords(
+                  dlgBWords,
+                  "Recording locked on wax cylinder keep the beacon prism shutter steady until dead tide passes.",
+                ),
+                delivery: "steady crisp confirmation",
+                emotion: "determined",
+              },
+            ],
+          },
+        ],
+      };
+    }
+    case "episode.story-evaluator.v1": {
+      const targetWordCount = extractNumberFromPrompt(request.userPrompt, "targetWordCount", 290);
+      const minimumWords = extractNumberFromPrompt(request.userPrompt, "minimumWords", 261);
+      const maximumWords = extractNumberFromPrompt(request.userPrompt, "maximumWords", 319);
+      const actualWords = extractNumberFromPrompt(
+        request.userPrompt,
+        "actualWords",
+        targetWordCount,
+      );
+      return {
+        schemaVersion: 1,
+        overallScore: 8.7,
+        dimensionScores: {
+          hookStrength: 9,
+          narrativeCoherence: 8.5,
+          emotionalImpact: 8.5,
+          dialogueQuality: 8.5,
+          characterConsistency: 9,
+          pacing: 8.5,
+          visualizability: 8.5,
+          audioSuitability: 9,
+          payoff: 8.5,
+          continuity: 9,
+          originality: 8.5,
+          roadmapFulfillment: 9,
+        },
+        findings: [],
+        recommendedRevisions: [],
+        passed: true,
+        passReason: "Strong audio imagery, tight pacing, and clear voice separation.",
+        wordCountAssessment: {
+          targetWordCount,
+          minimumWords,
+          maximumWords,
+          actualWords,
+          withinTolerance: true,
+        },
+      };
+    }
+    case "episode.continuity-checker.v1":
+      return {
+        schemaVersion: 1,
+        passed: true,
+        blockerCount: 0,
+        warningCount: 0,
+        suggestionCount: 0,
+        findings: [],
+      };
+    case "memory.memory-extractor.v1": {
+      const charIds = extractJsonSectionIds(request.userPrompt, "knownCharacters");
+      const firstChar = charIds[0] ?? null;
+      return {
+        proposals: firstChar
+          ? [
+              {
+                id: "prop_triangulation",
+                changeType: "CHARACTER_KNOWLEDGE_CHANGE",
+                scope: "EPISODE",
+                targetEntityType: "Character",
+                targetEntityId: firstChar,
+                targetEntityLabel: "Lead Keeper",
+                proposal: {
+                  factSummary: "Phantom harbor chime originates from submerged Tower Four.",
+                  knowledgeState: "knows",
+                  sourceType: "witnessed",
+                },
+                evidence: [
+                  {
+                    sceneId: "sc_1",
+                    beatId: "b_dlg",
+                    quote: "locked straight toward submerged Tower Four",
+                  },
+                ],
+                rationale: "Character personally observes the acoustic triangulation lock.",
+                confidence: 0.94,
+                potentialConflicts: [],
+                requiresUserApproval: true,
+                severity: "warning",
+                status: "pending",
+              },
+              {
+                id: "prop_world_event",
+                changeType: "WORLD_EVENT",
+                scope: "EPISODE",
+                targetEntityType: "Location",
+                targetEntityId: null,
+                targetEntityLabel: "Tower Four Shoal",
+                proposal: {
+                  summary:
+                    "A second unauthorized harmonic chime triggered from submerged Tower Four.",
+                },
+                evidence: [{ sceneId: "sc_1", beatId: "b_sfx" }],
+                rationale: "Audible anomalous broadcast recorded in watch log.",
+                confidence: 0.9,
+                potentialConflicts: [],
+                requiresUserApproval: true,
+                severity: "suggestion",
+                status: "pending",
+              },
+            ]
+          : [],
+      };
+    }
+    case "memory.proposal-validator.v1": {
+      const charIds = extractJsonSectionIds(request.userPrompt, "canonicalCharacters");
+      const firstChar = charIds[0] ?? null;
+      return {
+        proposals: firstChar
+          ? [
+              {
+                id: "prop_triangulation",
+                changeType: "CHARACTER_KNOWLEDGE_CHANGE",
+                scope: "EPISODE",
+                targetEntityType: "Character",
+                targetEntityId: firstChar,
+                targetEntityLabel: "Lead Keeper",
+                proposal: {
+                  factSummary: "Phantom harbor chime originates from submerged Tower Four.",
+                  knowledgeState: "knows",
+                  sourceType: "witnessed",
+                },
+                evidence: [
+                  {
+                    sceneId: "sc_1",
+                    beatId: "b_dlg",
+                    quote: "locked straight toward submerged Tower Four",
+                  },
+                ],
+                rationale: "Character personally observes the acoustic triangulation lock.",
+                confidence: 0.94,
+                potentialConflicts: [],
+                requiresUserApproval: true,
+                severity: "warning",
+                status: "pending",
+              },
+              {
+                id: "prop_world_event",
+                changeType: "WORLD_EVENT",
+                scope: "EPISODE",
+                targetEntityType: "Location",
+                targetEntityId: null,
+                targetEntityLabel: "Tower Four Shoal",
+                proposal: {
+                  summary:
+                    "A second unauthorized harmonic chime triggered from submerged Tower Four.",
+                },
+                evidence: [{ sceneId: "sc_1", beatId: "b_sfx" }],
+                rationale: "Audible anomalous broadcast recorded in watch log.",
+                confidence: 0.9,
+                potentialConflicts: [],
+                requiresUserApproval: true,
+                severity: "suggestion",
+                status: "pending",
+              },
+            ]
+          : [],
+      };
+    }
+    default:
+      throw new Error(`Unsupported E2E promptId '${promptId}' for schema '${request.schemaName}'`);
+  }
+}
+
+class E2EDeterministicChatProvider implements ChatModelProvider {
+  public readonly providerName = "e2e-deterministic";
+  public readonly modelName = "e2e-test-model-v1";
+
+  async generateStructured<TSchema extends z.ZodTypeAny>(
+    request: StructuredGenerationRequest<TSchema>,
+  ): Promise<StructuredGenerationResult<z.infer<TSchema>>> {
+    const raw = buildDeterministicE2EResponses(request.promptId, request);
+    const validated = await validateOrRepairStructuredOutput({
+      schema: request.schema,
+      initialRaw: raw,
+      maxRepairAttempts: 1,
+      repairFn: () => Promise.resolve(raw),
+    });
+    return {
+      data: validated.data,
+      metadata: {
+        provider: this.providerName,
+        model: this.modelName,
+        promptVersion: request.promptVersion,
+        durationMs: 2,
+        repairAttempts: validated.repairAttempts,
+        usage: {
+          promptTokens: 100,
+          completionTokens: 80,
+          totalTokens: 180,
+        },
+      },
+    };
+  }
+
+  generateText(request: TextGenerationRequest): Promise<TextGenerationResult> {
+    return Promise.resolve({
+      text: `Deterministic response for ${request.promptId}`,
+      metadata: {
+        provider: this.providerName,
+        model: this.modelName,
+        promptVersion: request.promptVersion,
+        durationMs: 1,
+        repairAttempts: 0,
+        usage: { promptTokens: 20, completionTokens: 10, totalTokens: 30 },
+      },
+    });
+  }
+}
+
+async function main(): Promise<void> {
+  const env = loadWorkerEnv();
+  configureLangSmithFromEnv(env);
+  const logger = createLogger({ service: "e2e-worker", level: env.LOG_LEVEL });
+  const pgPool = createPgPool(env.DATABASE_URL);
+  const prisma = createPrismaClient(env.DATABASE_URL);
+  const repos = createRepositoryRegistry(prisma);
+  const uow = new PrismaUnitOfWork(prisma);
+  const redis = new Redis(env.REDIS_URL, {
+    maxRetriesPerRequest: null,
+    enableReadyCheck: true,
+  });
+
+  const checkpointer = PostgresSaver.fromConnString(env.DATABASE_URL);
+  await checkpointer.setup();
+
+  const chatModel = new E2EDeterministicChatProvider();
+  const embeddingProvider = new DeterministicTestEmbeddingProvider();
+  const memoryService = new StoryMemoryService(repos, embeddingProvider);
+  let triggerOutbox: () => Promise<void> = async () => Promise.resolve();
+  const universeExecutor = new UniverseWorkflowExecutor({
+    chatModel,
+    repos,
+    uow,
+    checkpointer,
+    logger,
+    onOutboxTriggered: () => triggerOutbox(),
+  });
+  const arcExecutor = new ArcWorkflowExecutor({
+    chatModel,
+    repos,
+    uow,
+    checkpointer,
+    logger,
+    retrieveArcMemory: async ({ universeId, query, tokenBudget }) => {
+      const retrieved = await memoryService.retrieveRelevantContext({
+        universeId,
+        query,
+        ...(tokenBudget !== undefined ? { maxTokens: tokenBudget } : {}),
+      });
+      return retrieved.records.map((rec) => ({
+        sourceId: rec.sourceId,
+        sourceVersion: rec.sourceVersion,
+        memoryLayer: rec.memoryLayer,
+        content: rec.content,
+      }));
+    },
+    onOutboxTriggered: () => triggerOutbox(),
+  });
+
+  const episodeExecutor = new EpisodeWorkflowExecutor({
+    chatModel,
+    repos,
+    uow,
+    checkpointer,
+    logger,
+    memoryService,
+    onMemoryIndexRequested: async (params) => {
+      await memoryService.indexSource(params);
+    },
+  });
+
+  const runtime = await startWorkerRuntime({
+    env,
+    logger,
+    repos,
+    uow,
+    redis,
+    executors: {
+      universe: universeExecutor,
+      arc: arcExecutor,
+      episode: episodeExecutor,
+    },
+    memoryIndexer: {
+      indexSource: async (params) => {
+        await memoryService.indexSource(params);
+      },
+    },
+    checkDatabase: () => checkDatabaseConnection(pgPool),
+    checkRedis: async () => {
+      try {
+        await redis.ping();
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    closeConnections: async () => {
+      await Promise.allSettled([redis.quit(), prisma.$disconnect(), pgPool.end()]);
+    },
+  });
+
+  triggerOutbox = async () => {
+    await repos.outbox.claimPending(0);
+  };
+
+  const port = Number(process.env["E2E_WORKER_PORT"] ?? "4102");
+  const healthServer = http.createServer((req, res) => {
+    if (req.url === "/ready" || req.url === "/health") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise<void>((resolve) => {
+    healthServer.listen(port, "127.0.0.1", () => {
+      resolve();
+    });
+  });
+  logger.info({ port }, "e2e_worker_ready");
+
+  const stop = async () => {
+    healthServer.close();
+    await runtime.shutdown("SIGTERM");
+    process.exit(0);
+  };
+  process.on("SIGTERM", () => void stop());
+  process.on("SIGINT", () => void stop());
+}
+
+void main();
