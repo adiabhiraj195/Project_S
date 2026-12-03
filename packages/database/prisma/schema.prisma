@@ -1,0 +1,798 @@
+generator client {
+  provider        = "prisma-client-js"
+  previewFeatures = ["postgresqlExtensions"]
+}
+
+datasource db {
+  provider   = "postgresql"
+  url        = env("DATABASE_URL")
+  extensions = [pgvector(map: "vector")]
+}
+
+enum UniverseStatus {
+  draft
+  approved
+  archived
+}
+
+enum WorldRuleConstraintType {
+  possible
+  impossible
+  limited
+  costly
+  unknown
+}
+
+enum WorldRuleSeverity {
+  hard
+  soft
+  guideline
+}
+
+enum LocationStatus {
+  active
+  destroyed
+  hidden
+  abandoned
+  archived
+}
+
+enum CharacterStatus {
+  active
+  missing
+  dead
+  unknown
+  retired
+  archived
+}
+
+enum RelationshipScope {
+  UNIVERSE
+  ARC
+}
+
+enum ArcStatus {
+  draft
+  approved
+  active
+  paused
+  completed
+  archived
+}
+
+enum EndingType {
+  closure
+  reveal
+  cliffhanger
+  emotional_resolution
+  transition
+  open_question
+}
+
+enum RoadmapItemStatus {
+  planned
+  ready
+  generating
+  review
+  approved
+  published
+  skipped
+}
+
+enum EpisodeType {
+  standalone
+  arc_dependent
+}
+
+enum OutputFormat {
+  prose
+  screenplay
+  narration_script
+  audio_drama
+}
+
+enum EpisodeStatus {
+  draft
+  generating
+  review
+  approved
+  published
+  rejected
+  archived
+}
+
+enum EventScope {
+  UNIVERSE
+  ARC
+  EPISODE
+  CHARACTER
+  PROPOSED
+}
+
+enum KnowledgeState {
+  knows
+  suspects
+  believes
+  disbelieves
+  forgot
+  was_told
+}
+
+enum KnowledgeSource {
+  witnessed
+  told_by_character
+  inferred
+  document_evidence
+}
+
+enum PlotThreadStatus {
+  active
+  escalating
+  resolved
+  abandoned
+  dormant
+}
+
+enum MemoryLayer {
+  UNIVERSE
+  CHARACTER
+  NARRATIVE
+  EPISODE
+}
+
+enum ProposedChangeType {
+  WORLD_EVENT
+  CHARACTER_STATE_CHANGE
+  CHARACTER_KNOWLEDGE_CHANGE
+  RELATIONSHIP_TRANSITION
+  PLOT_THREAD_CHANGE
+  NEW_ENTITY
+  SECRET_REVELATION
+  WORLD_RULE_ADDITION
+  UNRESOLVED_QUESTION
+}
+
+enum FindingSeverity {
+  blocker
+  warning
+  suggestion
+}
+
+enum ProposalStatus {
+  pending
+  approved
+  rejected
+  edited
+  superseded
+}
+
+enum WorkflowType {
+  universe
+  arc
+  episode
+}
+
+enum GenerationRunStatus {
+  queued
+  running
+  awaiting_review
+  revising
+  approved
+  rejected
+  failed
+  cancelled
+}
+
+enum OutboxStatus {
+  pending
+  processing
+  processed
+  failed
+}
+
+model User {
+  id           String   @id @default(uuid()) @db.Uuid
+  email        String   @unique
+  passwordHash String
+  displayName  String
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  sessions       Session[]
+  universes      Universe[]
+  generationRuns GenerationRun[]
+  auditLogs      AuditLog[]
+  playbackItems  PlaybackProgress[]
+
+  @@map("users")
+}
+
+model Session {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @db.Uuid
+  tokenHash String    @unique
+  csrfToken String
+  userAgent String?
+  ipAddress String?
+  expiresAt DateTime
+  revokedAt DateTime?
+  createdAt DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, expiresAt])
+  @@map("sessions")
+}
+
+model Universe {
+  id                 String         @id @default(uuid()) @db.Uuid
+  ownerId            String         @db.Uuid
+  name               String
+  slug               String
+  description        String
+  premise            String
+  genre              String
+  subgenres          Json           @default("[]")
+  tone               String
+  targetAudience     String
+  contentBoundaries  Json           @default("{}")
+  worldOverview      String         @default("") @db.Text
+  geographySummary   String         @default("") @db.Text
+  historyAndTimeline Json           @default("{}")
+  societyAndCulture  String         @default("") @db.Text
+  factions           Json           @default("[]")
+  powerOrTechSystems Json           @default("{}")
+  centralConflicts   Json           @default("[]")
+  centralMysteries   Json           @default("[]")
+  status             UniverseStatus @default(draft)
+  currentVersion     Int            @default(1)
+  isSample           Boolean        @default(false)
+  createdAt          DateTime       @default(now())
+  updatedAt          DateTime       @updatedAt
+
+  owner           User                    @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  versions        UniverseVersion[]
+  worldRules      WorldRule[]
+  locations       Location[]
+  characters      Character[]
+  relationships   CharacterRelationship[]
+  storyArcs       StoryArc[]
+  episodes        Episode[]
+  canonicalEvents CanonicalEvent[]
+  knowledge       CharacterKnowledge[]
+  plotThreads     PlotThread[]
+  memoryRecords   MemoryRecord[]
+  generationRuns  GenerationRun[]
+  auditLogs       AuditLog[]
+
+  @@unique([ownerId, slug])
+  @@index([ownerId, status, createdAt])
+  @@map("universes")
+}
+
+model UniverseVersion {
+  id            String   @id @default(uuid()) @db.Uuid
+  universeId    String   @db.Uuid
+  version       Int
+  snapshot      Json
+  createdBy     String   @db.Uuid
+  changeSummary String?
+  createdAt     DateTime @default(now())
+
+  universe Universe @relation(fields: [universeId], references: [id], onDelete: Cascade)
+
+  @@unique([universeId, version])
+  @@index([universeId, createdAt])
+  @@map("universe_versions")
+}
+
+model WorldRule {
+  id             String                  @id @default(uuid()) @db.Uuid
+  universeId     String                  @db.Uuid
+  title          String
+  description    String                  @db.Text
+  category       String
+  constraintType WorldRuleConstraintType
+  severity       WorldRuleSeverity       @default(hard)
+  examples       Json                    @default("[]")
+  isCanonical    Boolean                 @default(false)
+  version        Int                     @default(1)
+  createdAt      DateTime                @default(now())
+  updatedAt      DateTime                @updatedAt
+
+  universe Universe @relation(fields: [universeId], references: [id], onDelete: Cascade)
+
+  @@index([universeId, category, isCanonical])
+  @@map("world_rules")
+}
+
+model Location {
+  id          String         @id @default(uuid()) @db.Uuid
+  universeId  String         @db.Uuid
+  name        String
+  description String         @db.Text
+  region      String         @default("Unknown")
+  attributes  Json           @default("{}")
+  status      LocationStatus @default(active)
+  version     Int            @default(1)
+  createdAt   DateTime       @default(now())
+  updatedAt   DateTime       @updatedAt
+
+  universe Universe @relation(fields: [universeId], references: [id], onDelete: Cascade)
+
+  @@index([universeId, status])
+  @@map("locations")
+}
+
+model Character {
+  id           String          @id @default(uuid()) @db.Uuid
+  universeId   String          @db.Uuid
+  name         String
+  aliases      Json            @default("[]")
+  role         String
+  profile      Json            @default("{}")
+  voiceProfile Json            @default("{}")
+  currentState Json            @default("{}")
+  status       CharacterStatus @default(active)
+  version      Int             @default(1)
+  createdAt    DateTime        @default(now())
+  updatedAt    DateTime        @updatedAt
+
+  universe              Universe                @relation(fields: [universeId], references: [id], onDelete: Cascade)
+  sourceRelationships   CharacterRelationship[] @relation("SourceCharacter")
+  targetRelationships   CharacterRelationship[] @relation("TargetCharacter")
+  knowledge             CharacterKnowledge[]    @relation("SubjectCharacter")
+  sourcedKnowledgeItems CharacterKnowledge[]    @relation("KnowledgeSourceCharacter")
+  memoryRecords         MemoryRecord[]
+
+  @@index([universeId, status])
+  @@map("characters")
+}
+
+model CharacterRelationship {
+  id                String            @id @default(uuid()) @db.Uuid
+  universeId        String            @db.Uuid
+  sourceCharacterId String            @db.Uuid
+  targetCharacterId String            @db.Uuid
+  scopeType         RelationshipScope @default(UNIVERSE)
+  scopeId           String?           @db.Uuid
+  scopeKey          String            @default("UNIVERSE")
+  relationshipType  String
+  description       String            @db.Text
+  isSymmetric       Boolean           @default(false)
+  currentState      Json              @default("{}")
+  version           Int               @default(1)
+  createdAt         DateTime          @default(now())
+  updatedAt         DateTime          @updatedAt
+
+  universe        Universe            @relation(fields: [universeId], references: [id], onDelete: Cascade)
+  sourceCharacter Character           @relation("SourceCharacter", fields: [sourceCharacterId], references: [id], onDelete: Cascade)
+  targetCharacter Character           @relation("TargetCharacter", fields: [targetCharacterId], references: [id], onDelete: Cascade)
+  events          RelationshipEvent[]
+
+  @@unique([universeId, sourceCharacterId, targetCharacterId, scopeType, scopeKey])
+  @@index([universeId, sourceCharacterId])
+  @@index([universeId, targetCharacterId])
+  @@map("character_relationships")
+}
+
+model RelationshipEvent {
+  id             String   @id @default(uuid()) @db.Uuid
+  relationshipId String   @db.Uuid
+  eventId        String?  @db.Uuid
+  previousState  Json
+  newState       Json
+  reason         String
+  episodeId      String?  @db.Uuid
+  createdAt      DateTime @default(now())
+
+  relationship   CharacterRelationship @relation(fields: [relationshipId], references: [id], onDelete: Cascade)
+  canonicalEvent CanonicalEvent?       @relation(fields: [eventId], references: [id], onDelete: SetNull)
+  episode        Episode?              @relation(fields: [episodeId], references: [id], onDelete: SetNull)
+
+  @@index([relationshipId, createdAt])
+  @@map("relationship_events")
+}
+
+model StoryArc {
+  id                   String    @id @default(uuid()) @db.Uuid
+  universeId           String    @db.Uuid
+  name                 String
+  synopsis             String    @db.Text
+  plan                 Json      @default("{}")
+  autoGenerationConfig Json      @default("{\"enabled\":false,\"approvalPolicy\":\"review_required\",\"defaultFormat\":\"audio_drama\",\"defaultDurationMinutes\":7,\"maxPendingDrafts\":1}")
+  status               ArcStatus @default(draft)
+  currentVersion       Int       @default(1)
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  universe        Universe             @relation(fields: [universeId], references: [id], onDelete: Cascade)
+  versions        StoryArcVersion[]
+  phases          NarrativePhase[]
+  roadmapItems    EpisodeRoadmapItem[]
+  episodes        Episode[]
+  canonicalEvents CanonicalEvent[]
+  plotThreads     PlotThread[]
+  memoryRecords   MemoryRecord[]
+  generationRuns  GenerationRun[]
+
+  @@index([universeId, status, createdAt])
+  @@map("story_arcs")
+}
+
+model StoryArcVersion {
+  id            String   @id @default(uuid()) @db.Uuid
+  storyArcId    String   @db.Uuid
+  version       Int
+  snapshot      Json
+  changeSummary String?
+  createdAt     DateTime @default(now())
+
+  storyArc StoryArc @relation(fields: [storyArcId], references: [id], onDelete: Cascade)
+
+  @@unique([storyArcId, version])
+  @@index([storyArcId, createdAt])
+  @@map("story_arc_versions")
+}
+
+model NarrativePhase {
+  id          String   @id @default(uuid()) @db.Uuid
+  storyArcId  String   @db.Uuid
+  name        String
+  sequence    Int
+  description String   @db.Text
+  objectives  Json     @default("[]")
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  storyArc StoryArc @relation(fields: [storyArcId], references: [id], onDelete: Cascade)
+
+  @@unique([storyArcId, sequence])
+  @@map("narrative_phases")
+}
+
+model EpisodeRoadmapItem {
+  id                           String            @id @default(uuid()) @db.Uuid
+  storyArcId                   String            @db.Uuid
+  sequence                     Int
+  title                        String
+  premise                      String            @db.Text
+  objective                    String            @db.Text
+  requiredSetup                Json              @default("[]")
+  expectedPayoff               String            @db.Text
+  dependencies                 Json              @default("[]")
+  focusCharacterIds            Json              @default("[]")
+  plotThreadIds                Json              @default("[]")
+  expectedCharacterDevelopment String            @default("") @db.Text
+  endingType                   EndingType        @default(closure)
+  estimatedDurationMinutes     Int               @default(7)
+  status                       RoadmapItemStatus @default(planned)
+  createdAt                    DateTime          @default(now())
+  updatedAt                    DateTime          @updatedAt
+
+  storyArc StoryArc  @relation(fields: [storyArcId], references: [id], onDelete: Cascade)
+  episodes Episode[]
+
+  @@unique([storyArcId, sequence])
+  @@index([storyArcId, status, sequence])
+  @@map("episode_roadmap_items")
+}
+
+model Episode {
+  id                      String        @id @default(uuid()) @db.Uuid
+  universeId              String        @db.Uuid
+  storyArcId              String?       @db.Uuid
+  roadmapItemId           String?       @db.Uuid
+  type                    EpisodeType   @default(standalone)
+  title                   String
+  synopsis                String        @default("") @db.Text
+  durationMinutes         Int           @default(7)
+  narrationWordsPerMinute Int           @default(145)
+  format                  OutputFormat  @default(audio_drama)
+  status                  EpisodeStatus @default(draft)
+  currentDraftVersion     Int           @default(1)
+  publishedVersionId      String?       @unique @db.Uuid
+  createdAt               DateTime      @default(now())
+  updatedAt               DateTime      @updatedAt
+
+  universe             Universe               @relation(fields: [universeId], references: [id], onDelete: Cascade)
+  storyArc             StoryArc?              @relation(fields: [storyArcId], references: [id], onDelete: SetNull)
+  roadmapItem          EpisodeRoadmapItem?    @relation(fields: [roadmapItemId], references: [id], onDelete: SetNull)
+  publishedVersion     EpisodeVersion?        @relation("PublishedEpisodeVersion", fields: [publishedVersionId], references: [id], onDelete: SetNull)
+  versions             EpisodeVersion[]       @relation("EpisodeVersions")
+  episodeEvents        EpisodeEvent[]
+  canonicalEvents      CanonicalEvent[]
+  relationshipEvents   RelationshipEvent[]
+  proposedChanges      ProposedMemoryChange[]
+  memoryRecords        MemoryRecord[]
+  generationRuns       GenerationRun[]
+  playbackProgress     PlaybackProgress[]
+  introducedThreads    PlotThread[]           @relation("ThreadIntroducedBy")
+  resolvedThreads      PlotThread[]           @relation("ThreadResolvedBy")
+
+  @@index([universeId, status, createdAt])
+  @@index([storyArcId, roadmapItemId])
+  @@map("episodes")
+}
+
+model EpisodeVersion {
+  id                 String   @id @default(uuid()) @db.Uuid
+  episodeId          String   @db.Uuid
+  version            Int
+  structuredContent  Json
+  renderedContent    String   @db.Text
+  wordCount          Int
+  narrationWordCount Int      @default(0)
+  generationRunId    String?  @db.Uuid
+  qualityEvaluation  Json?
+  continuityReport   Json?
+  isPublished        Boolean  @default(false)
+  createdBy          String   @db.Uuid
+  changeSummary      String?
+  createdAt          DateTime @default(now())
+
+  episode              Episode                @relation("EpisodeVersions", fields: [episodeId], references: [id], onDelete: Cascade)
+  publishedForEpisode  Episode?               @relation("PublishedEpisodeVersion")
+  generationRun        GenerationRun?         @relation(fields: [generationRunId], references: [id], onDelete: SetNull)
+  episodeEvents        EpisodeEvent[]
+  canonicalEvents      CanonicalEvent[]
+  proposedChanges      ProposedMemoryChange[]
+  playbackProgress     PlaybackProgress[]
+
+  @@unique([episodeId, version])
+  @@index([episodeId, isPublished])
+  @@map("episode_versions")
+}
+
+model EpisodeEvent {
+  id               String     @id @default(uuid()) @db.Uuid
+  episodeId        String     @db.Uuid
+  episodeVersionId String     @db.Uuid
+  sceneId          String?
+  beatId           String?
+  eventType        String
+  description      String     @db.Text
+  scope            EventScope @default(EPISODE)
+  payload          Json       @default("{}")
+  createdAt        DateTime   @default(now())
+
+  episode        Episode        @relation(fields: [episodeId], references: [id], onDelete: Cascade)
+  episodeVersion EpisodeVersion @relation(fields: [episodeVersionId], references: [id], onDelete: Cascade)
+
+  @@index([episodeId, episodeVersionId])
+  @@map("episode_events")
+}
+
+model CanonicalEvent {
+  id                String     @id @default(uuid()) @db.Uuid
+  universeId        String     @db.Uuid
+  storyArcId        String?    @db.Uuid
+  episodeId         String?    @db.Uuid
+  episodeVersionId  String?    @db.Uuid
+  sourceProposalId  String?    @unique @db.Uuid
+  eventType         String
+  scope             EventScope
+  description       String     @db.Text
+  payload           Json       @default("{}")
+  effectiveSequence Int        @default(0)
+  approvedBy        String     @db.Uuid
+  approvedAt        DateTime   @default(now())
+  createdAt         DateTime   @default(now())
+
+  universe           Universe             @relation(fields: [universeId], references: [id], onDelete: Cascade)
+  storyArc           StoryArc?            @relation(fields: [storyArcId], references: [id], onDelete: SetNull)
+  episode            Episode?             @relation(fields: [episodeId], references: [id], onDelete: SetNull)
+  episodeVersion     EpisodeVersion?      @relation(fields: [episodeVersionId], references: [id], onDelete: SetNull)
+  relationshipEvents RelationshipEvent[]
+  characterKnowledge CharacterKnowledge[]
+
+  @@index([universeId, scope, effectiveSequence])
+  @@index([storyArcId, effectiveSequence])
+  @@map("canonical_events")
+}
+
+model CharacterKnowledge {
+  id                String            @id @default(uuid()) @db.Uuid
+  universeId        String            @db.Uuid
+  characterId       String            @db.Uuid
+  canonicalEventId  String?           @db.Uuid
+  factSummary       String            @db.Text
+  knowledgeState    KnowledgeState
+  sourceType        KnowledgeSource
+  sourceCharacterId String?           @db.Uuid
+  evidence          Json              @default("[]")
+  confidence        Float             @default(1)
+  scopeType         RelationshipScope @default(UNIVERSE)
+  scopeId           String?           @db.Uuid
+  validFrom         DateTime          @default(now())
+  validUntil        DateTime?
+  createdAt         DateTime          @default(now())
+  updatedAt         DateTime          @updatedAt
+
+  universe        Universe        @relation(fields: [universeId], references: [id], onDelete: Cascade)
+  character       Character       @relation("SubjectCharacter", fields: [characterId], references: [id], onDelete: Cascade)
+  canonicalEvent  CanonicalEvent? @relation(fields: [canonicalEventId], references: [id], onDelete: SetNull)
+  sourceCharacter Character?      @relation("KnowledgeSourceCharacter", fields: [sourceCharacterId], references: [id], onDelete: SetNull)
+
+  @@index([universeId, characterId, validUntil])
+  @@map("character_knowledge")
+}
+
+model PlotThread {
+  id                    String           @id @default(uuid()) @db.Uuid
+  universeId            String           @db.Uuid
+  storyArcId            String?          @db.Uuid
+  title                 String
+  description           String           @db.Text
+  status                PlotThreadStatus @default(active)
+  introducedByEpisodeId String?          @db.Uuid
+  resolvedByEpisodeId   String?          @db.Uuid
+  metadata              Json             @default("{}")
+  createdAt             DateTime         @default(now())
+  updatedAt             DateTime         @updatedAt
+
+  universe            Universe  @relation(fields: [universeId], references: [id], onDelete: Cascade)
+  storyArc            StoryArc? @relation(fields: [storyArcId], references: [id], onDelete: SetNull)
+  introducedByEpisode Episode?  @relation("ThreadIntroducedBy", fields: [introducedByEpisodeId], references: [id], onDelete: SetNull)
+  resolvedByEpisode   Episode?  @relation("ThreadResolvedBy", fields: [resolvedByEpisodeId], references: [id], onDelete: SetNull)
+
+  @@index([universeId, storyArcId, status])
+  @@map("plot_threads")
+}
+
+model MemoryRecord {
+  id             String                         @id @default(uuid()) @db.Uuid
+  universeId     String                         @db.Uuid
+  storyArcId     String?                        @db.Uuid
+  characterId    String?                        @db.Uuid
+  episodeId      String?                        @db.Uuid
+  memoryLayer    MemoryLayer
+  sourceType     String
+  sourceId       String                         @db.Uuid
+  sourceVersion  Int                            @default(1)
+  chunkIndex     Int                            @default(0)
+  memoryType     String
+  content        String                         @db.Text
+  metadata       Json                           @default("{}")
+  embedding      Unsupported("vector(1536)")?
+  embeddingModel String?
+  indexedAt      DateTime?
+  createdAt      DateTime                       @default(now())
+  updatedAt      DateTime                       @updatedAt
+
+  universe  Universe   @relation(fields: [universeId], references: [id], onDelete: Cascade)
+  storyArc  StoryArc?  @relation(fields: [storyArcId], references: [id], onDelete: SetNull)
+  character Character? @relation(fields: [characterId], references: [id], onDelete: SetNull)
+  episode   Episode?   @relation(fields: [episodeId], references: [id], onDelete: SetNull)
+
+  @@unique([universeId, sourceType, sourceId, memoryType, chunkIndex])
+  @@index([universeId, memoryLayer, sourceType, sourceVersion])
+  @@index([storyArcId, characterId])
+  @@map("memory_records")
+}
+
+model ProposedMemoryChange {
+  id                   String             @id @default(uuid()) @db.Uuid
+  generationRunId      String             @db.Uuid
+  episodeId            String             @db.Uuid
+  episodeVersionId     String             @db.Uuid
+  changeType           ProposedChangeType
+  scope                EventScope
+  targetEntityType     String
+  targetEntityId       String?
+  targetEntityLabel    String?
+  proposal             Json
+  evidence             Json
+  rationale            String             @db.Text
+  confidence           Float
+  potentialConflicts   Json               @default("[]")
+  requiresUserApproval Boolean            @default(true)
+  severity             FindingSeverity    @default(warning)
+  status               ProposalStatus     @default(pending)
+  reviewedBy           String?            @db.Uuid
+  reviewedAt           DateTime?
+  reviewNote           String?            @db.Text
+  createdAt            DateTime           @default(now())
+  updatedAt            DateTime           @updatedAt
+
+  generationRun  GenerationRun  @relation(fields: [generationRunId], references: [id], onDelete: Cascade)
+  episode        Episode        @relation(fields: [episodeId], references: [id], onDelete: Cascade)
+  episodeVersion EpisodeVersion @relation(fields: [episodeVersionId], references: [id], onDelete: Cascade)
+
+  @@index([generationRunId, status])
+  @@index([episodeId, episodeVersionId, status])
+  @@map("proposed_memory_changes")
+}
+
+model GenerationRun {
+  id            String              @id @default(uuid()) @db.Uuid
+  userId        String              @db.Uuid
+  universeId    String              @db.Uuid
+  storyArcId    String?             @db.Uuid
+  episodeId     String?             @db.Uuid
+  workflowType  WorkflowType
+  status        GenerationRunStatus @default(queued)
+  idempotencyKey String             @unique
+  currentNode   String?
+  input         Json
+  result        Json?
+  error         Json?
+  threadId      String              @unique
+  checkpointRef String?
+  promptVersion String              @default("v1")
+  modelMetadata Json                @default("{}")
+  usage         Json?
+  startedAt     DateTime?
+  completedAt   DateTime?
+  createdAt     DateTime            @default(now())
+  updatedAt     DateTime            @updatedAt
+
+  user            User                   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  universe        Universe               @relation(fields: [universeId], references: [id], onDelete: Cascade)
+  storyArc        StoryArc?              @relation(fields: [storyArcId], references: [id], onDelete: SetNull)
+  episode         Episode?               @relation(fields: [episodeId], references: [id], onDelete: SetNull)
+  episodeVersions EpisodeVersion[]
+  proposedChanges ProposedMemoryChange[]
+
+  @@index([userId, status, createdAt])
+  @@index([universeId, workflowType, status])
+  @@map("generation_runs")
+}
+
+model AuditLog {
+  id         String   @id @default(uuid()) @db.Uuid
+  userId     String   @db.Uuid
+  universeId String?  @db.Uuid
+  action     String
+  entityType String
+  entityId   String
+  before     Json?
+  after      Json?
+  metadata   Json     @default("{}")
+  createdAt  DateTime @default(now())
+
+  user     User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  universe Universe? @relation(fields: [universeId], references: [id], onDelete: SetNull)
+
+  @@index([universeId, createdAt])
+  @@index([entityType, entityId, createdAt])
+  @@map("audit_logs")
+}
+
+model OutboxEvent {
+  id            String       @id @default(uuid()) @db.Uuid
+  eventType     String
+  aggregateType String
+  aggregateId   String
+  payload       Json
+  status        OutboxStatus @default(pending)
+  attempts      Int          @default(0)
+  availableAt   DateTime     @default(now())
+  processedAt   DateTime?
+  lastError     String?      @db.Text
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime     @updatedAt
+
+  @@index([status, availableAt])
+  @@index([aggregateType, aggregateId])
+  @@map("outbox_events")
+}
+
+model PlaybackProgress {
+  id               String   @id @default(uuid()) @db.Uuid
+  userId           String   @db.Uuid
+  episodeId        String   @db.Uuid
+  episodeVersionId String   @db.Uuid
+  positionSeconds  Float    @default(0)
+  completed        Boolean  @default(false)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  user           User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  episode        Episode        @relation(fields: [episodeId], references: [id], onDelete: Cascade)
+  episodeVersion EpisodeVersion @relation(fields: [episodeVersionId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, episodeId, episodeVersionId])
+  @@index([userId, episodeId])
+  @@map("playback_progress")
+}
