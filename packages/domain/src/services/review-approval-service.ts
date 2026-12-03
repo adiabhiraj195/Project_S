@@ -1,10 +1,19 @@
-import type {
-  ContinuityReport,
-  KnowledgeSource,
-  KnowledgeState,
-  RelationshipTrustLevel,
-  ReviewActionRequest,
-  UpdateProposedChangeRequest,
+import {
+  characterStatusSchema,
+  knowledgeSourceSchema,
+  knowledgeStateSchema,
+  plotThreadStatusSchema,
+  relationshipTrustLevelSchema,
+  uuidSchema,
+  worldRuleConstraintTypeSchema,
+  worldRuleSeveritySchema,
+  type CharacterStatus,
+  type ContinuityReport,
+  type KnowledgeSource,
+  type KnowledgeState,
+  type PlotThreadStatus,
+  type ReviewActionRequest,
+  type UpdateProposedChangeRequest,
 } from "@story-engine/contracts";
 import { ConflictError, NotFoundError, ValidationError } from "@story-engine/shared";
 import type {
@@ -33,11 +42,112 @@ function asRecord(value: unknown): Record<string, unknown> {
     : {};
 }
 
+function isUuid(value: unknown): value is string {
+  return typeof value === "string" && uuidSchema.safeParse(value).success;
+}
+
+type EnumParser<T extends string> = {
+  safeParse: (value: unknown) => { success: true; data: T } | { success: false };
+};
+
+function normalizeEnumValue<T extends string>(
+  schema: EnumParser<T>,
+  raw: unknown,
+  fallback: T,
+  aliases?: Record<string, T>,
+): T {
+  if (typeof raw !== "string") {
+    return fallback;
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return fallback;
+  }
+  const direct = schema.safeParse(trimmed);
+  if (direct.success) {
+    return direct.data;
+  }
+  const normalized = trimmed.toLowerCase().replace(/[\s-]+/g, "_");
+  const parsedNormalized = schema.safeParse(normalized);
+  if (parsedNormalized.success) {
+    return parsedNormalized.data;
+  }
+  const aliased = aliases && Object.prototype.hasOwnProperty.call(aliases, normalized)
+    ? aliases[normalized]
+    : undefined;
+  if (aliased !== undefined) {
+    return aliased;
+  }
+  return fallback;
+}
+
+const CHARACTER_STATUS_ALIASES: Record<string, CharacterStatus> = {
+  alive: "active",
+  living: "active",
+  recovered: "active",
+  deceased: "dead",
+  killed: "dead",
+  slain: "dead",
+  lost: "missing",
+  vanished: "missing",
+  disappeared: "missing",
+};
+
+const KNOWLEDGE_STATE_ALIASES: Record<string, KnowledgeState> = {
+  learned: "knows",
+  discovered: "knows",
+  realized: "knows",
+  aware: "knows",
+  confirmed: "knows",
+  forgotten: "forgot",
+  told: "was_told",
+  informed: "was_told",
+};
+
+const KNOWLEDGE_SOURCE_ALIASES: Record<string, KnowledgeSource> = {
+  observed: "witnessed",
+  saw: "witnessed",
+  experienced: "witnessed",
+  direct: "witnessed",
+  told: "told_by_character",
+  heard: "told_by_character",
+  informed: "told_by_character",
+  deduced: "inferred",
+  assumed: "inferred",
+  document: "document_evidence",
+  read: "document_evidence",
+  record: "document_evidence",
+  telemetry: "document_evidence",
+};
+
+const PLOT_THREAD_STATUS_ALIASES: Record<string, PlotThreadStatus> = {
+  open: "active",
+  ongoing: "active",
+  in_progress: "active",
+  started: "active",
+  initiated: "active",
+  escalated: "escalating",
+  intensifying: "escalating",
+  rising: "escalating",
+  completed: "resolved",
+  closed: "resolved",
+  concluded: "resolved",
+  finished: "resolved",
+  settled: "resolved",
+  paused: "dormant",
+  stalled: "dormant",
+  inactive: "dormant",
+  on_hold: "dormant",
+  dropped: "abandoned",
+  cancelled: "abandoned",
+  canceled: "abandoned",
+};
+
 export class ReviewApprovalService {
   constructor(
     private readonly repos: RepositoryRegistry,
     private readonly uow: UnitOfWork,
-  ) {}
+  ) { }
 
   async listEpisodeProposals(
     userId: string,
@@ -470,7 +580,7 @@ export class ReviewApprovalService {
 
     switch (proposal.changeType) {
       case "CHARACTER_STATE_CHANGE": {
-        if (proposal.targetEntityId) {
+        if (isUuid(proposal.targetEntityId)) {
           const character = await tx.characters.findById(proposal.targetEntityId);
           if (character && character.universeId === episode.universeId) {
             const nextState = {
@@ -486,10 +596,12 @@ export class ReviewApprovalService {
                 ? { locationId: payloadData["locationId"] }
                 : {}),
             };
-            const nextStatus =
-              typeof payloadData["status"] === "string"
-                ? (payloadData["status"] as typeof character.status)
-                : character.status;
+            const nextStatus = normalizeEnumValue(
+              characterStatusSchema,
+              payloadData["status"],
+              character.status,
+              CHARACTER_STATUS_ALIASES,
+            );
             await tx.characters.updateWithVersion(character.id, character.version, {
               currentState: nextState,
               status: nextStatus,
@@ -501,11 +613,18 @@ export class ReviewApprovalService {
       }
 
       case "CHARACTER_KNOWLEDGE_CHANGE": {
-        if (proposal.targetEntityId) {
+        if (isUuid(proposal.targetEntityId)) {
           const character = await tx.characters.findById(proposal.targetEntityId);
           if (character && character.universeId === episode.universeId) {
             const scopeType = proposal.scope === "ARC" && episode.storyArcId ? "ARC" : "UNIVERSE";
             const scopeId = scopeType === "ARC" ? episode.storyArcId : null;
+            let verifiedSourceCharacterId: string | null = null;
+            if (isUuid(payloadData["sourceCharacterId"])) {
+              const sourceChar = await tx.characters.findById(payloadData["sourceCharacterId"]);
+              if (sourceChar && sourceChar.universeId === episode.universeId) {
+                verifiedSourceCharacterId = sourceChar.id;
+              }
+            }
             await tx.canonAndMemory.createCharacterKnowledge({
               universeId: episode.universeId,
               characterId: character.id,
@@ -513,13 +632,22 @@ export class ReviewApprovalService {
               factSummary:
                 asString(payloadData["factSummary"]) ||
                 asString(payloadData["summary"]) ||
+                asString(payloadData["knowledge"]) ||
+                asString(payloadData["fact"]) ||
                 proposal.rationale,
-              knowledgeState: asString(payloadData["knowledgeState"], "knows") as KnowledgeState,
-              sourceType: asString(payloadData["sourceType"], "witnessed") as KnowledgeSource,
-              sourceCharacterId:
-                typeof payloadData["sourceCharacterId"] === "string"
-                  ? payloadData["sourceCharacterId"]
-                  : null,
+              knowledgeState: normalizeEnumValue(
+                knowledgeStateSchema,
+                payloadData["knowledgeState"],
+                "knows",
+                KNOWLEDGE_STATE_ALIASES,
+              ),
+              sourceType: normalizeEnumValue(
+                knowledgeSourceSchema,
+                payloadData["sourceType"],
+                "witnessed",
+                KNOWLEDGE_SOURCE_ALIASES,
+              ),
+              sourceCharacterId: verifiedSourceCharacterId,
               evidence: proposal.evidence,
               confidence: proposal.confidence,
               scopeType,
@@ -534,30 +662,36 @@ export class ReviewApprovalService {
       case "RELATIONSHIP_TRANSITION": {
         const sourceId = asString(payloadData["sourceCharacterId"]);
         const targetId = asString(payloadData["targetCharacterId"]);
-        const relId = proposal.targetEntityId;
+        const relId = isUuid(proposal.targetEntityId) ? proposal.targetEntityId : null;
 
         const existingRel = relId
           ? await tx.relationships.findById(relId)
-          : sourceId && targetId
+          : isUuid(sourceId) && isUuid(targetId) && sourceId !== targetId
             ? await tx.relationships.findByPairAndScope({
-                universeId: episode.universeId,
-                ...normalizeRelationshipPair(
-                  sourceId,
-                  targetId,
-                  Boolean(payloadData["isSymmetric"]),
-                ),
-                ...resolveRelationshipScopeKey(
-                  proposal.scope === "ARC" && episode.storyArcId ? "ARC" : "UNIVERSE",
-                  proposal.scope === "ARC" ? episode.storyArcId : null,
-                ),
-              })
+              universeId: episode.universeId,
+              ...normalizeRelationshipPair(
+                sourceId,
+                targetId,
+                Boolean(payloadData["isSymmetric"]),
+              ),
+              ...resolveRelationshipScopeKey(
+                proposal.scope === "ARC" && episode.storyArcId ? "ARC" : "UNIVERSE",
+                proposal.scope === "ARC" ? episode.storyArcId : null,
+              ),
+            })
             : null;
 
         if (existingRel && existingRel.universeId === episode.universeId) {
           const newState = {
             ...existingRel.currentState,
             ...(typeof payloadData["trustLevel"] === "string"
-              ? { trustLevel: payloadData["trustLevel"] as RelationshipTrustLevel }
+              ? {
+                trustLevel: normalizeEnumValue(
+                  relationshipTrustLevelSchema,
+                  payloadData["trustLevel"],
+                  existingRel.currentState.trustLevel,
+                ),
+              }
               : {}),
             ...(typeof payloadData["status"] === "string" ? { status: payloadData["status"] } : {}),
             ...(typeof payloadData["summary"] === "string"
@@ -585,27 +719,46 @@ export class ReviewApprovalService {
 
       case "PLOT_THREAD_CHANGE":
       case "UNRESOLVED_QUESTION": {
-        if (proposal.targetEntityId) {
+        const rawStatus = asString(payloadData["status"]).trim();
+        if (isUuid(proposal.targetEntityId)) {
           const thread = await tx.canonAndMemory.findPlotThreadById(proposal.targetEntityId);
           if (thread && thread.universeId === episode.universeId) {
-            const nextStatus = asString(payloadData["status"], thread.status);
+            const nextStatus = normalizeEnumValue(
+              plotThreadStatusSchema,
+              rawStatus,
+              thread.status,
+              PLOT_THREAD_STATUS_ALIASES,
+            );
             await tx.canonAndMemory.updatePlotThread(thread.id, {
-              status: nextStatus as typeof thread.status,
+              status: nextStatus,
               ...(nextStatus === "resolved" ? { resolvedByEpisodeId: episode.id } : {}),
-              metadata: { ...thread.metadata, lastUpdatedByProposalId: proposal.id },
+              metadata: {
+                ...thread.metadata,
+                lastUpdatedByProposalId: proposal.id,
+                ...(rawStatus && rawStatus !== nextStatus ? { lastProposedStatus: rawStatus } : {}),
+              },
             });
             break;
           }
         }
+        const initialStatus = normalizeEnumValue(
+          plotThreadStatusSchema,
+          rawStatus,
+          "active",
+          PLOT_THREAD_STATUS_ALIASES,
+        );
         await tx.canonAndMemory.createPlotThread({
           universeId: episode.universeId,
           storyArcId: storyArcIdForScope,
-          title: asString(payloadData["title"]) || proposal.targetEntityLabel || "New Story Thread",
-          description: asString(payloadData["description"]) || proposal.rationale,
-          status: asString(payloadData["status"], "active") as "active",
+          title: asString(payloadData["title"]).trim() || proposal.targetEntityLabel || "New Story Thread",
+          description: asString(payloadData["description"]).trim() || proposal.rationale,
+          status: initialStatus,
           introducedByEpisodeId: episode.id,
-          resolvedByEpisodeId: null,
-          metadata: { sourceProposalId: proposal.id },
+          resolvedByEpisodeId: initialStatus === "resolved" ? episode.id : null,
+          metadata: {
+            sourceProposalId: proposal.id,
+            ...(rawStatus && rawStatus !== initialStatus ? { initialProposedStatus: rawStatus } : {}),
+          },
         });
         break;
       }
@@ -613,11 +766,18 @@ export class ReviewApprovalService {
       case "WORLD_RULE_ADDITION": {
         await tx.worldRules.create({
           universeId: episode.universeId,
-          title: asString(payloadData["title"], proposal.targetEntityLabel ?? "New World Rule"),
-          description: asString(payloadData["description"], proposal.rationale),
-          category: asString(payloadData["category"], "General"),
-          constraintType: asString(payloadData["constraintType"], "limited") as "limited",
-          severity: asString(payloadData["severity"], "soft") as "soft",
+          title:
+            asString(payloadData["title"]).trim() ||
+            proposal.targetEntityLabel?.trim() ||
+            "New World Rule",
+          description: asString(payloadData["description"]).trim() || proposal.rationale,
+          category: asString(payloadData["category"]).trim() || "General",
+          constraintType: normalizeEnumValue(
+            worldRuleConstraintTypeSchema,
+            payloadData["constraintType"],
+            "limited",
+          ),
+          severity: normalizeEnumValue(worldRuleSeveritySchema, payloadData["severity"], "soft"),
           examples: asStringArray(payloadData["examples"]),
           isCanonical: proposal.scope === "UNIVERSE",
           version: 1,
@@ -626,13 +786,18 @@ export class ReviewApprovalService {
       }
 
       case "NEW_ENTITY": {
-        const entityKind = asString(payloadData["entityKind"], proposal.targetEntityType);
+        const entityKind = asString(payloadData["entityKind"], proposal.targetEntityType)
+          .trim()
+          .toLowerCase();
         if (entityKind === "location") {
           await tx.locations.create({
             universeId: episode.universeId,
-            name: asString(payloadData["name"], proposal.targetEntityLabel ?? "New Location"),
-            description: asString(payloadData["description"], proposal.rationale),
-            region: asString(payloadData["region"], "Unknown"),
+            name:
+              asString(payloadData["name"]).trim() ||
+              proposal.targetEntityLabel?.trim() ||
+              "New Location",
+            description: asString(payloadData["description"]).trim() || proposal.rationale,
+            region: asString(payloadData["region"]).trim() || "Unknown",
             attributes: asRecord(payloadData["attributes"]),
             status: "active",
             version: 1,
@@ -640,9 +805,12 @@ export class ReviewApprovalService {
         } else if (entityKind === "character") {
           await tx.characters.create({
             universeId: episode.universeId,
-            name: asString(payloadData["name"], proposal.targetEntityLabel ?? "New Character"),
+            name:
+              asString(payloadData["name"]).trim() ||
+              proposal.targetEntityLabel?.trim() ||
+              "New Character",
             aliases: asStringArray(payloadData["aliases"]),
-            role: asString(payloadData["role"], "Supporting Character"),
+            role: asString(payloadData["role"]).trim() || "Supporting Character",
             profile: {
               personalityTraits: [],
               motivations: [],
@@ -654,7 +822,8 @@ export class ReviewApprovalService {
               valuesAndBeliefs: [],
             },
             voiceProfile: {
-              voiceDescription: asString(payloadData["voiceDescription"], "Clear natural cadence."),
+              voiceDescription:
+                asString(payloadData["voiceDescription"]).trim() || "Clear natural cadence.",
             },
             currentState: {
               locationId: null,
