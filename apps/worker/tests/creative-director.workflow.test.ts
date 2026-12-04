@@ -302,7 +302,19 @@ describe("Creative Director orchestration, delegation, targeted edits, and end-t
       baseSession.version,
     );
 
-    // 1. Dispatch Universe workflow on Concept Approval
+    // 1. Concept approval prepares Universe Creation Brief (does NOT start Universe workflow yet)
+    const preparedBrief = await observer.prepareConceptBriefForConfirmation({
+      sessionId: created.session.id,
+      userId,
+      conceptArtifact: conceptArt,
+    });
+    expect(preparedBrief.session.stage).toBe("universe_creation_confirmation");
+    expect(preparedBrief.brief.confirmationPrompt).toBe(
+      "Are you ready for me to build this universe?",
+    );
+    expect(queuedUniverseJobs).toHaveLength(0);
+
+    // 2. Explicit Universe authorization starts Universe workflow once
     chat.queueStructuredResponse("director.universe-request-prep.v1", {
       name: "Tideglass Archipelago",
       concept: "Keepers decode phantom signals across fog-bound sea stacks.",
@@ -312,10 +324,12 @@ describe("Creative Director orchestration, delegation, targeted edits, and end-t
       targetAudience: "Adult",
       contentBoundaries: { ageRating: "TV-14", exclusions: [] },
     });
-    const conceptApproval = await observer.dispatchConceptApprovalUniverseWorkflow({
+    const conceptApproval = await observer.dispatchAuthorizedUniverseWorkflow({
       sessionId: created.session.id,
       userId,
-      conceptArtifact: conceptArt,
+      expectedConceptRevision: conceptArt.revision,
+      expectedBriefRevision: preparedBrief.briefArtifact.revision,
+      authorizationMethod: "button",
     });
     createdUniverseIds.push(conceptApproval.universeId);
     expect(queuedUniverseJobs).toHaveLength(1);

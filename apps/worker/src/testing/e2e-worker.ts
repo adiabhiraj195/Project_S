@@ -43,7 +43,38 @@ function extractJsonSectionIds(userPrompt: string, keyName: string): string[] {
   return extractCharacterIdsFromPrompt(slice);
 }
 
+function extractUntrustedValue(userPrompt: string, label: string): string {
+  const escaped = label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const tagRegex = new RegExp(
+    `<untrusted_context\\s+label="${escaped}">\\s*([\\s\\S]*?)\\s*</untrusted_context>`,
+    "i",
+  );
+  const tagMatch = tagRegex.exec(userPrompt);
+  if (tagMatch?.[1] !== undefined) {
+    const raw = tagMatch[1].trim();
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      return typeof parsed === "string" ? parsed : JSON.stringify(parsed);
+    } catch {
+      return raw.replace(/^"|"$/g, "");
+    }
+  }
+  const legacyRegex = new RegExp(
+    `<UNTRUSTED_CONTENT\\s+name="${escaped}">\\s*([\\s\\S]*?)\\s*</UNTRUSTED_CONTENT>`,
+    "i",
+  );
+  const legacyMatch = legacyRegex.exec(userPrompt);
+  if (legacyMatch?.[1] !== undefined) {
+    return legacyMatch[1].trim().replace(/^"|"$/g, "");
+  }
+  return "";
+}
+
 function extractNumberFromPrompt(userPrompt: string, keyName: string, fallback: number): number {
+  const untrusted = extractUntrustedValue(userPrompt, keyName);
+  if (untrusted && /^\d+$/.test(untrusted.trim())) {
+    return Number(untrusted.trim());
+  }
   const match = new RegExp(`"${keyName}"\\s*:\\s*(\\d+)`).exec(userPrompt);
   return match?.[1] ? Number(match[1]) : fallback;
 }
@@ -648,10 +679,49 @@ function buildDeterministicE2EResponses(
     case "director.intent-classifier.v1": {
       const prompt = request.userPrompt;
       const lower = prompt.toLowerCase();
-      const stageMatch = /"stage"\s*:\s*"([^"]+)"/.exec(prompt);
-      const stage = stageMatch?.[1] ?? "idea_capture";
-      const msgMatch = /"userMessage"\s*:\s*"([\s\S]*?)"\s*\n/.exec(prompt);
-      const userMsg = (msgMatch?.[1] ?? lower).toLowerCase();
+      const stage = extractUntrustedValue(prompt, "stage") || /"stage"\s*:\s*"([^"]+)"/.exec(prompt)?.[1] || "idea_capture";
+      const extractedUserMsg = extractUntrustedValue(prompt, "userMessage") || /"userMessage"\s*:\s*"([\s\S]*?)"\s*\n/.exec(prompt)?.[1] || lower;
+      const userMsg = extractedUserMsg.toLowerCase();
+
+      if (stage === "universe_creation_confirmation") {
+        if (
+          /\b(yes,?\s*build\s+this\s+universe|build\s+this\s+universe|create\s+this\s+universe|go\s+ahead\s+and\s+create\s+it|create\s+the\s+universe|start\s+building\s+the\s+universe|confirm\s+universe\s+build)\b/.test(
+            userMsg,
+          ) &&
+          !userMsg.includes("?")
+        ) {
+          return {
+            intent: "authorize_universe_creation",
+            confidence: 0.98,
+            targetArtifactType: "universe_creation_brief",
+            delegatedDimensions: [],
+            explicitUniverseBuildAuthorization: true,
+            summaryForUser: "Explicitly authorizing universe creation.",
+          };
+        }
+        if (userMsg.includes("you decide") || userMsg.includes("surprise me")) {
+          return {
+            intent: "delegate_to_ai",
+            confidence: 0.9,
+            delegatedDimensions: [],
+            explicitUniverseBuildAuthorization: false,
+            summaryForUser: "Delegation cannot authorize universe build without explicit confirmation.",
+          };
+        }
+        if (
+          /^(looks good|looks great|looks interesting|interesting|sounds good|sounds interesting|cool|nice)[.! ]*$/.test(
+            userMsg.trim(),
+          )
+        ) {
+          return {
+            intent: "give_feedback",
+            confidence: 0.9,
+            delegatedDimensions: [],
+            explicitUniverseBuildAuthorization: false,
+            summaryForUser: "Affirmation received; requesting explicit universe build confirmation.",
+          };
+        }
+      }
 
       if (userMsg.includes("you decide") || userMsg.includes("surprise me")) {
         return {
@@ -673,7 +743,8 @@ function buildDeterministicE2EResponses(
         (userMsg.includes("approve") || userMsg.includes("looks great")) &&
         !userMsg.includes("change") &&
         !userMsg.includes("but") &&
-        stage !== "idea_capture"
+        stage !== "idea_capture" &&
+        stage !== "universe_creation_confirmation"
       ) {
         return {
           intent: "approve",
@@ -691,7 +762,8 @@ function buildDeterministicE2EResponses(
           userMsg.includes("make ") ||
           userMsg.includes("focus ") ||
           userMsg.includes("revise") ||
-          userMsg.includes("rename"))
+          userMsg.includes("rename") ||
+          userMsg.includes("avoid"))
       ) {
         return {
           intent: "request_change",
@@ -715,12 +787,27 @@ function buildDeterministicE2EResponses(
         summaryForUser: "Capturing story idea.",
       };
     }
+    case "director.creative-state-assessor.v1": {
+      const stage = extractUntrustedValue(request.userPrompt, "stage") || "idea_capture";
+      return {
+        userGoal: "Advance creative collaboration cleanly",
+        dependentSections: [],
+        clarificationRequired: false,
+        stageAdvancementAllowed: false,
+        missingInformation: [],
+        rejectedDirectionsDetected: [],
+        establishedDecisionsDetected: [],
+        recommendedAction:
+          stage === "idea_capture"
+            ? "develop_concept"
+            : stage === "universe_creation_confirmation"
+              ? "request_universe_confirmation"
+              : "present_concept_review",
+        reasoning: "E2E deterministic creative state assessment.",
+      };
+    }
     case "director.idea-extractor.v1": {
-      const msgMatch =
-        /<UNTRUSTED_CONTENT name="latestUserMessage">\s*([\s\S]*?)\s*<\/UNTRUSTED_CONTENT>/.exec(
-          request.userPrompt,
-        );
-      const rawText = (msgMatch?.[1] ?? "").replace(/^"|"$/g, "").trim();
+      const rawText = extractUntrustedValue(request.userPrompt, "latestUserMessage");
       const lower = rawText.toLowerCase();
       return {
         titleHint: lower.includes("lighthouse") ? "Tideglass Archipelago" : undefined,
@@ -753,15 +840,9 @@ function buildDeterministicE2EResponses(
     }
     case "director.gap-analyzer.v1": {
       const userPrompt = request.userPrompt;
-      const priorMatch = /<UNTRUSTED_CONTENT name="priorAssistantQuestions">\s*(\d+)/.exec(
-        userPrompt,
-      );
-      const priorCount = priorMatch?.[1] ? Number(priorMatch[1]) : 0;
-      const msgMatch =
-        /<UNTRUSTED_CONTENT name="latestUserMessage">\s*"?(.*?)"?\s*<\/UNTRUSTED_CONTENT>/s.exec(
-          userPrompt,
-        );
-      const msgText = (msgMatch?.[1] ?? "").trim();
+      const priorRaw = extractUntrustedValue(userPrompt, "priorAssistantQuestions");
+      const priorCount = priorRaw ? Number(priorRaw) : 0;
+      const msgText = extractUntrustedValue(userPrompt, "latestUserMessage");
       const words = msgText.split(/\s+/).filter(Boolean).length;
       const lower = msgText.toLowerCase();
       const sparse =
@@ -810,23 +891,29 @@ function buildDeterministicE2EResponses(
           targetDurationMinutes: 7,
         },
         assistantMessage:
-          "I've synthesized the **Tideglass Archipelago** Story Concept. Inspect the title, hooks, and boundaries on the right — edit anything inline, ask me for tweaks, or approve to build your Universe.",
+          "I've synthesized the **Tideglass Archipelago** Story Concept. Inspect the title, hooks, and boundaries on the right — edit anything inline, ask me for tweaks, or approve to prepare your Universe Creation Brief.",
         alternatives: [],
+      };
+    }
+    case "director.concept-readiness.v1": {
+      return {
+        isReady: true,
+        readinessScore: 88,
+        blockingIssues: [],
+        warnings: [],
+        strengths: ["Clear acoustic lighthouse hook and cohesive central mystery."],
+        recommendedNextAction: "present_concept_review",
       };
     }
     case "director.concept-reviser.v1":
     case "director.feedback-to-patch.v1": {
-      const artifactMatch = /"artifactType"\s*:\s*"([^"]+)"/.exec(request.userPrompt);
       const typeMatch =
-        artifactMatch?.[1] ??
-        /<UNTRUSTED_CONTENT name="artifactType">\s*"?([a-z_]+)"?/i.exec(request.userPrompt)?.[1] ??
+        extractUntrustedValue(request.userPrompt, "artifactType") ||
+        /"artifactType"\s*:\s*"([^"]+)"/.exec(request.userPrompt)?.[1] ||
         "story_concept";
       const rev = extractNumberFromPrompt(request.userPrompt, "baseRevision", 1);
-      const feedbackMatch =
-        /<UNTRUSTED_CONTENT name="feedback">\s*"?([\s\S]*?)"?\s*<\/UNTRUSTED_CONTENT>/.exec(
-          request.userPrompt,
-        );
-      const feedbackText = (feedbackMatch?.[1] ?? "tighter suspense").trim();
+      const feedbackText =
+        extractUntrustedValue(request.userPrompt, "feedback") || "tighter suspense";
 
       if (typeMatch === "world_foundation") {
         return {
@@ -908,6 +995,25 @@ function buildDeterministicE2EResponses(
           needsFullRegenerate: false,
         };
       }
+      if (typeMatch === "universe_creation_brief") {
+        return {
+          patches: [
+            {
+              targetArtifactType: "universe_creation_brief",
+              baseRevision: rev,
+              operation: "replace_field",
+              path: "tone",
+              value: feedbackText.toLowerCase().includes("darker")
+                ? "Darker, dread-infused maritime noir"
+                : "High-tension atmospheric mystery",
+              reason: `Updated Universe Brief per feedback: ${feedbackText}`,
+              affectedFields: ["tone"],
+            },
+          ],
+          summary: `Updated the Universe Creation Brief tone per "${feedbackText}" without starting generation yet.`,
+          needsFullRegenerate: false,
+        };
+      }
       return {
         patches: [
           {
@@ -926,6 +1032,24 @@ function buildDeterministicE2EResponses(
         needsFullRegenerate: false,
       };
     }
+    case "director.universe-brief-generator.v1":
+      return {
+        workingUniverseTitle: "Tideglass Archipelago",
+        universeType: "Audio-First Serialized Speculative Mystery",
+        genre: "Speculative Mystery",
+        tone: "Dark maritime suspense",
+        settingDirection: "Seven volcanic sea-stacks connected by brass harmonic lighthouses.",
+        narrativeFoundation:
+          "Lighthouse keepers guard treacherous lanes with acoustic lenses until submerged Tower Four awakens.",
+        willEstablish: [
+          "Full World Foundation with harmonic lighthouses & laws",
+          "Key maritime island locations",
+          "Lead & supporting cast anchored around Mara Vance",
+          "Relationship dynamics & overarching tensions",
+        ],
+        nextStepsSummary:
+          "Confirm to launch full Universe generation, followed by review before Story Arc planning.",
+      };
     case "director.universe-request-prep.v1":
       return {
         name: "Tideglass Archipelago",
@@ -950,11 +1074,9 @@ function buildDeterministicE2EResponses(
               : "Your Universe draft is ready for review! Check the rules, locations, and characters on the right, make any edits, or click Approve to advance.",
       };
     case "director.arc-request-prep.v1": {
-      const universeMatch = /<UNTRUSTED_CONTENT name="universeId">\s*"?([0-9a-f-]{36})"?/i.exec(
-        request.userPrompt,
-      );
+      const universeId = extractUntrustedValue(request.userPrompt, "universeId");
       return {
-        universeId: universeMatch?.[1] ?? "11111111-1111-4111-8111-111111111111",
+        universeId: universeId || "11111111-1111-4111-8111-111111111111",
         name: "Tideglass Season One: The Silent Reef",
         concept:
           "Trace the unauthorized signal from submerged Tower Four before the fleet is trapped in the fog.",

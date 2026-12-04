@@ -1,5 +1,6 @@
 import type {
   ApproveCreationArtifactRequest,
+  AuthorizeUniverseCreationRequest,
   CreateCharacterRequest,
   CreateCreationSessionRequest,
   CreateEpisodeRequest,
@@ -56,6 +57,7 @@ import type {
   StoryArcDto,
   StoryArcVersionDto,
   TtsAudioStatusDto,
+  UniverseCreationAuthorization,
   UniverseDto,
   UniverseVersionDto,
   WorldRuleDto,
@@ -806,6 +808,29 @@ export class StoryEngineApiClient {
       generationRunId: string | null;
       approvalKind: string;
     }>(`/creation-sessions/${sessionId}/artifacts/${artifactId}/approve`, {
+      method: "POST",
+      body: input,
+    });
+    return res.data;
+  }
+
+  async authorizeUniverseCreation(
+    sessionId: string,
+    input: AuthorizeUniverseCreationRequest,
+  ): Promise<{
+    session: CreationSessionDto;
+    authorization: UniverseCreationAuthorization | null;
+    universeId: string;
+    generationRunId: string;
+    deduplicated: boolean;
+  }> {
+    const res = await this.request<{
+      session: CreationSessionDto;
+      authorization: UniverseCreationAuthorization | null;
+      universeId: string;
+      generationRunId: string;
+      deduplicated: boolean;
+    }>(`/creation-sessions/${sessionId}/authorize-universe`, {
       method: "POST",
       body: input,
     });

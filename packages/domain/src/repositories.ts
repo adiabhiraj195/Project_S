@@ -10,6 +10,10 @@ import type {
   CreationSessionStatus,
   CreationStage,
   CreativeBrief,
+  CreativeDecisionOrigin,
+  CreativeDecisionStatus,
+  CreativeDecisionUpdate,
+  SessionCreativeState,
   AutoGenerationConfig,
   CharacterCurrentState,
   CharacterProfile,
@@ -799,11 +803,46 @@ export interface CreationSessionEntity {
   stage: CreationStage;
   title: string;
   briefSummary: CreativeBrief;
+  creativeState?: SessionCreativeState;
   activeArtifactId: string | null;
   activeGenerationRunId: string | null;
   version: number;
   createdAt: Date;
   updatedAt: Date;
+}
+
+export interface CreationDecisionEntity {
+  id: string;
+  sessionId: string;
+  decisionKey: string;
+  topic: string;
+  value: string;
+  status: CreativeDecisionStatus;
+  origin: CreativeDecisionOrigin;
+  rationale: string | null;
+  relatedSections: string[];
+  revision: number;
+  artifactType: CreationArtifactType | null;
+  artifactRevision: number | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface UniverseCreationAuthorizationEntity {
+  id: string;
+  sessionId: string;
+  userId: string;
+  conceptArtifactId: string;
+  conceptRevision: number;
+  briefArtifactId: string;
+  briefRevision: number;
+  authorizationMethod: "button" | "natural_language";
+  authorizationText: string | null;
+  idempotencyKey: string;
+  universeId: string | null;
+  generationRunId: string | null;
+  jobId: string | null;
+  authorizedAt: Date;
 }
 
 export interface CreationMessageEntity {
@@ -855,6 +894,7 @@ export interface CreationSessionRepository {
     stage?: CreationStage;
     title: string;
     briefSummary: CreativeBrief;
+    creativeState?: SessionCreativeState;
     activeArtifactId?: string | null;
     activeGenerationRunId?: string | null;
   }): Promise<CreationSessionEntity>;
@@ -880,6 +920,7 @@ export interface CreationSessionRepository {
       stage: CreationStage;
       title: string;
       briefSummary: CreativeBrief;
+      creativeState: SessionCreativeState;
       activeArtifactId: string | null;
       activeGenerationRunId: string | null;
     }>,
@@ -954,6 +995,53 @@ export interface CreationAnalyticsRepository {
   listBySession(sessionId: string): Promise<CreationAnalyticsEventEntity[]>;
 }
 
+export interface CreationDecisionRepository {
+  listBySession(
+    sessionId: string,
+    filters?: { status?: CreativeDecisionStatus },
+  ): Promise<CreationDecisionEntity[]>;
+  upsertDecision(
+    sessionId: string,
+    update: CreativeDecisionUpdate,
+  ): Promise<CreationDecisionEntity>;
+  upsertMany(
+    sessionId: string,
+    updates: CreativeDecisionUpdate[],
+  ): Promise<CreationDecisionEntity[]>;
+}
+
+export interface UniverseCreationAuthorizationRepository {
+  create(input: {
+    sessionId: string;
+    userId: string;
+    conceptArtifactId: string;
+    conceptRevision: number;
+    briefArtifactId: string;
+    briefRevision: number;
+    authorizationMethod: "button" | "natural_language";
+    authorizationText?: string | null;
+    idempotencyKey: string;
+    universeId?: string | null;
+    generationRunId?: string | null;
+    jobId?: string | null;
+  }): Promise<{ authorization: UniverseCreationAuthorizationEntity; created: boolean }>;
+  findBySessionAndRevisions(
+    sessionId: string,
+    conceptRevision: number,
+    briefRevision: number,
+  ): Promise<UniverseCreationAuthorizationEntity | null>;
+  findByIdempotencyKey(idempotencyKey: string): Promise<UniverseCreationAuthorizationEntity | null>;
+  findLatestBySession(sessionId: string): Promise<UniverseCreationAuthorizationEntity | null>;
+  updateDispatchRefs(
+    id: string,
+    data: Partial<{
+      universeId: string | null;
+      generationRunId: string | null;
+      jobId: string | null;
+    }>,
+  ): Promise<UniverseCreationAuthorizationEntity>;
+}
+
 export interface RepositoryRegistry {
   users: UserRepository;
   sessions: SessionRepository;
@@ -973,6 +1061,8 @@ export interface RepositoryRegistry {
   creationMessages: CreationMessageRepository;
   creationArtifacts: CreationArtifactRepository;
   creationAnalytics: CreationAnalyticsRepository;
+  creationDecisions?: CreationDecisionRepository;
+  universeAuthorizations?: UniverseCreationAuthorizationRepository;
 }
 
 export interface UnitOfWork {

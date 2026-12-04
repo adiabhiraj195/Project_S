@@ -7,6 +7,7 @@ import {
   relationshipOverviewArtifactSchema,
   storyArcArtifactSchema,
   storyConceptArtifactSchema,
+  universeCreationBriefArtifactSchema,
   universeSummaryArtifactSchema,
   worldFoundationArtifactSchema,
   type ArtifactPatch,
@@ -15,26 +16,46 @@ import {
   type CreationSessionMode,
   type CreationStage,
   type CreativeBrief,
+  type CreativeDecision,
+  type CreativeDecisionOrigin,
+  type CreativeDecisionStatus,
+  type CreativeDecisionUpdate,
   type GenerationRunStatus,
   type RelationshipOverviewArtifact,
+  type StoryConceptArtifact,
   type UniverseSummaryArtifact,
   type UserIntent,
   type WorkflowType,
   type WorldFoundationArtifact,
 } from "@story-engine/contracts";
 import { ConflictError, ForbiddenError, ValidationError } from "@story-engine/shared";
-import type { CreationArtifactEntity, CreationSessionEntity } from "../repositories.js";
+import type {
+  CreationArtifactEntity,
+  CreationDecisionEntity,
+  CreationSessionEntity,
+} from "../repositories.js";
 
 export const CREATION_STAGE_TRANSITIONS: Record<CreationStage, CreationStage[]> = {
   idea_capture: ["idea_capture", "concept_review", "concept_approval"],
-  concept_review: ["concept_review", "concept_approval", "idea_capture", "universe_building"],
-  concept_approval: ["concept_approval", "universe_building", "concept_review"],
+  concept_review: [
+    "concept_review",
+    "concept_approval",
+    "universe_creation_confirmation",
+    "idea_capture",
+  ],
+  concept_approval: ["concept_approval", "universe_creation_confirmation", "concept_review"],
+  universe_creation_confirmation: [
+    "universe_creation_confirmation",
+    "universe_building",
+    "concept_review",
+  ],
   universe_building: [
     "universe_building",
     "world_foundation_review",
     "character_review",
     "universe_review",
     "universe_approval",
+    "universe_creation_confirmation",
     "concept_review",
   ],
   world_foundation_review: [
@@ -119,6 +140,7 @@ export const STAGE_ALLOWED_ARTIFACTS: Record<CreationStage, CreationArtifactType
   idea_capture: ["story_concept"],
   concept_review: ["story_concept"],
   concept_approval: ["story_concept"],
+  universe_creation_confirmation: ["universe_creation_brief", "story_concept"],
   universe_building: [],
   world_foundation_review: ["world_foundation", "universe_summary"],
   character_review: ["character_collection", "relationship_overview", "universe_summary"],
@@ -153,7 +175,13 @@ export const STAGE_ALLOWED_ARTIFACTS: Record<CreationStage, CreationArtifactType
 };
 
 export interface ApprovalGateResolution {
-  approvalKind: "concept" | "universe_section" | "universe_final" | "arc_final" | "episode_final";
+  approvalKind:
+    | "concept"
+    | "universe_creation_authorize"
+    | "universe_section"
+    | "universe_final"
+    | "arc_final"
+    | "episode_final";
   nextStage: CreationStage;
   nextActiveArtifactType: CreationArtifactType | null;
   artifactsToApprove: CreationArtifactType[];
@@ -178,7 +206,11 @@ export function validateApprovalGate(params: {
   if (session.status === "paused") {
     throw new ConflictError("Resume this paused session before approving artifacts.");
   }
-  if (intent !== "approve") {
+  const isAuthorizeBriefIntent =
+    intent === "authorize_universe_creation" &&
+    session.stage === "universe_creation_confirmation" &&
+    artifact.artifactType === "universe_creation_brief";
+  if (intent !== "approve" && !isAuthorizeBriefIntent) {
     throw new ConflictError(
       `Intent '${intent}' cannot advance an approval gate; explicit approval is required.`,
     );
@@ -209,9 +241,22 @@ export function validateApprovalGate(params: {
   ) {
     return {
       approvalKind: "concept",
+      nextStage: "universe_creation_confirmation",
+      nextActiveArtifactType: "universe_creation_brief",
+      artifactsToApprove: ["story_concept"],
+      triggersWorkflow: null,
+    };
+  }
+
+  if (
+    artifact.artifactType === "universe_creation_brief" &&
+    session.stage === "universe_creation_confirmation"
+  ) {
+    return {
+      approvalKind: "universe_creation_authorize",
       nextStage: "universe_building",
       nextActiveArtifactType: null,
-      artifactsToApprove: ["story_concept"],
+      artifactsToApprove: ["universe_creation_brief"],
       triggersWorkflow: "universe",
     };
   }
@@ -301,6 +346,7 @@ export function validateApprovalGate(params: {
 
 const ARTIFACT_SCHEMA_BY_TYPE = {
   story_concept: storyConceptArtifactSchema,
+  universe_creation_brief: universeCreationBriefArtifactSchema,
   world_foundation: worldFoundationArtifactSchema,
   character_collection: characterCollectionArtifactSchema,
   relationship_overview: relationshipOverviewArtifactSchema,
@@ -337,11 +383,30 @@ const PATCHABLE_TOP_LEVEL_FIELDS: Record<CreationArtifactType, ReadonlySet<strin
     "settingHook",
     "protagonistHook",
     "centralConflict",
+    "centralMystery",
+    "stakes",
+    "narrativePotential",
     "episode1Hook",
     "themes",
     "targetFormat",
     "targetDurationMinutes",
     "notes",
+  ]),
+  universe_creation_brief: new Set([
+    "workingUniverseTitle",
+    "universeType",
+    "genre",
+    "tone",
+    "settingDirection",
+    "worldCharacteristics",
+    "importantWorldRulesOrAssumptions",
+    "plannedCharacters",
+    "relationshipsAndConflicts",
+    "narrativeFoundation",
+    "creativeDirection",
+    "willEstablish",
+    "nextStepsSummary",
+    "confirmationPrompt",
   ]),
   world_foundation: new Set([
     "name",
@@ -705,17 +770,21 @@ export function applyArtifactPatches(params: {
 }
 
 export interface CreativeBriefUpdate {
+  workingTitle?: string;
   titleHint?: string;
   premise?: string;
   genre?: string;
   subgenres?: string[];
   tone?: string;
+  narrativeHook?: string;
   targetAudience?: string;
   contentBoundaries?: CreativeBrief["contentBoundaries"];
   settingSummary?: string;
   protagonistConcept?: string;
   antagonistConcept?: string;
   centralConflict?: string;
+  centralMystery?: string;
+  stakes?: string;
   themes?: string[];
   requestedFormat?: CreativeBrief["requestedFormat"];
   requestedDurationMinutes?: number;
@@ -782,7 +851,12 @@ export function mergeCreativeBrief(
 
   return creativeBriefSchema.parse({
     ...existing,
-    titleHint: pickField("titleHint", existing.titleHint, update.titleHint),
+    workingTitle: pickField(
+      "workingTitle",
+      existing.workingTitle ?? existing.titleHint,
+      update.workingTitle ?? update.titleHint,
+    ),
+    titleHint: pickField("titleHint", existing.titleHint, update.titleHint ?? update.workingTitle),
     premise: pickField("premise", existing.premise, update.premise),
     genre: pickField("genre", existing.genre, update.genre),
     subgenres:
@@ -790,6 +864,7 @@ export function mergeCreativeBrief(
         ? dedupeStrings([...existing.subgenres, ...update.subgenres]).slice(0, 10)
         : existing.subgenres,
     tone: pickField("tone", existing.tone, update.tone),
+    narrativeHook: pickField("narrativeHook", existing.narrativeHook, update.narrativeHook),
     targetAudience: pickField("targetAudience", existing.targetAudience, update.targetAudience),
     contentBoundaries:
       update.contentBoundaries !== undefined
@@ -807,6 +882,8 @@ export function mergeCreativeBrief(
       update.antagonistConcept,
     ),
     centralConflict: pickField("centralConflict", existing.centralConflict, update.centralConflict),
+    centralMystery: pickField("centralMystery", existing.centralMystery, update.centralMystery),
+    stakes: pickField("stakes", existing.stakes, update.stakes),
     themes:
       update.themes && update.themes.length > 0
         ? dedupeStrings([...existing.themes, ...update.themes]).slice(0, 12)
@@ -837,6 +914,144 @@ export function mergeCreativeBrief(
         ? dedupeStrings(update.openQuestions).slice(0, 3)
         : existing.openQuestions,
   });
+}
+
+const CONCEPT_FIELD_TO_DECISION_TOPIC: ReadonlyArray<{
+  field: keyof StoryConceptArtifact;
+  topic: string;
+  relatedSections: string[];
+}> = [
+  { field: "title", topic: "working_title", relatedSections: ["title"] },
+  { field: "premise", topic: "premise", relatedSections: ["premise", "logline"] },
+  { field: "genre", topic: "genre", relatedSections: ["genre", "tone"] },
+  { field: "tone", topic: "tone", relatedSections: ["tone", "episode1Hook"] },
+  {
+    field: "protagonistHook",
+    topic: "protagonist",
+    relatedSections: ["protagonistHook", "centralConflict", "episode1Hook"],
+  },
+  {
+    field: "settingHook",
+    topic: "setting",
+    relatedSections: ["settingHook", "premise", "episode1Hook"],
+  },
+  {
+    field: "centralConflict",
+    topic: "central_conflict",
+    relatedSections: ["centralConflict", "stakes", "episode1Hook"],
+  },
+  {
+    field: "centralMystery",
+    topic: "central_mystery",
+    relatedSections: ["centralMystery", "centralConflict"],
+  },
+  { field: "stakes", topic: "stakes", relatedSections: ["stakes", "centralConflict"] },
+  {
+    field: "targetAudience",
+    topic: "target_audience",
+    relatedSections: ["targetAudience", "contentBoundaries"],
+  },
+];
+
+export function buildDecisionUpdatesFromConcept(params: {
+  concept: StoryConceptArtifact;
+  origin: CreativeDecisionOrigin;
+  status: CreativeDecisionStatus;
+  artifactRevision: number;
+  changedFields?: string[];
+  rationale?: string;
+}): CreativeDecisionUpdate[] {
+  const { concept, origin, status, artifactRevision, changedFields, rationale } = params;
+  const changedSet = changedFields ? new Set(changedFields) : null;
+  const updates: CreativeDecisionUpdate[] = [];
+
+  for (const mapping of CONCEPT_FIELD_TO_DECISION_TOPIC) {
+    if (changedSet && !changedSet.has(mapping.field)) continue;
+    const raw = concept[mapping.field];
+    if (typeof raw !== "string" || !raw.trim()) continue;
+    updates.push({
+      topic: mapping.topic,
+      value: raw.trim().slice(0, 1950),
+      status,
+      origin,
+      relatedSections: mapping.relatedSections,
+      artifactType: "story_concept",
+      artifactRevision,
+      ...(rationale ? { rationale: rationale.trim().slice(0, 990) } : {}),
+    });
+  }
+  return updates;
+}
+
+export function findPatchDecisionViolations(params: {
+  patches: ArtifactPatch[];
+  decisions: Array<CreationDecisionEntity | CreativeDecision>;
+  userFeedbackText: string;
+  targetSection?: string;
+}): string[] {
+  const { patches, decisions, userFeedbackText, targetSection } = params;
+  const feedbackLower = userFeedbackText.toLowerCase();
+  const targetLower = (targetSection ?? "").toLowerCase();
+  const violations: string[] = [];
+
+  const rejected = decisions.filter((d) => d.status === "user_rejected");
+  const protectedDecisions = decisions.filter(
+    (d) => d.status === "user_approved" || d.status === "user_established",
+  );
+
+  for (const patch of patches) {
+    const serializedVal =
+      typeof patch.value === "string"
+        ? patch.value.toLowerCase()
+        : JSON.stringify(patch.value ?? "").toLowerCase();
+
+    for (const rej of rejected) {
+      const rejVal = rej.value.toLowerCase().trim();
+      if (rejVal.length < 4) continue;
+      const userExplicitlyRevisited =
+        feedbackLower.includes(rejVal) &&
+        /\b(revisit|bring back|actually use|keep|restore)\b/.test(feedbackLower);
+      if (!userExplicitlyRevisited && serializedVal.includes(rejVal)) {
+        violations.push(
+          `Patch for '${patch.path}' reintroduces rejected idea '${rej.value}' (${rej.topic}).`,
+        );
+      }
+    }
+
+    const patchTopField = patch.path.split(/[./]/).filter(Boolean)[0] ?? "";
+    const matchingMapping = CONCEPT_FIELD_TO_DECISION_TOPIC.find((m) => m.field === patchTopField);
+    if (matchingMapping) {
+      const protectedMatch = protectedDecisions.find(
+        (d) => d.topic.toLowerCase() === matchingMapping.topic.toLowerCase(),
+      );
+      if (protectedMatch) {
+        const topicKeywords = matchingMapping.topic.split("_");
+        const fieldKeywords = [patchTopField.toLowerCase(), ...topicKeywords];
+        const userTargetedField =
+          fieldKeywords.some((kw) => feedbackLower.includes(kw) || targetLower.includes(kw)) ||
+          feedbackLower.includes(protectedMatch.value.toLowerCase().slice(0, 24));
+        // Note: if the user requested a change to protagonist/premise/setting, dependent fields may legitimately shift,
+        // so only flag if an explicit 'user_approved' decision on an unrelated axis (e.g. genre/tone/title/audience) is mutated silently.
+        const isIndependentAxis =
+          matchingMapping.topic === "genre" ||
+          matchingMapping.topic === "tone" ||
+          matchingMapping.topic === "working_title" ||
+          matchingMapping.topic === "target_audience";
+        if (
+          protectedMatch.status === "user_approved" &&
+          isIndependentAxis &&
+          !userTargetedField &&
+          serializedVal !== protectedMatch.value.toLowerCase().trim()
+        ) {
+          violations.push(
+            `Patch for '${patch.path}' alters approved decision '${protectedMatch.topic}' without user request.`,
+          );
+        }
+      }
+    }
+  }
+
+  return violations;
 }
 
 export function buildUniverseSummaryFromArtifacts(params: {
@@ -883,6 +1098,8 @@ export function inferCreationProgressPercent(
     case "concept_review":
     case "concept_approval":
       return 15;
+    case "universe_creation_confirmation":
+      return 22;
     case "universe_building":
       return runStatus === "awaiting_review" ? 40 : 28;
     case "world_foundation_review":
@@ -934,7 +1151,9 @@ export function inferCreationStageStatusMessage(params: {
       return "Share your story spark or ask me to pitch an opening direction.";
     case "concept_review":
     case "concept_approval":
-      return "Review and refine your Story Concept, or approve to build the Universe.";
+      return "Review and refine your Story Concept, or approve it to prepare the Universe Creation Brief.";
+    case "universe_creation_confirmation":
+      return "Concept approved. Review the Universe Creation Brief and confirm when you are ready to build this universe.";
     case "world_foundation_review":
       return "Review your World Foundation, rules, and key locations.";
     case "character_review":

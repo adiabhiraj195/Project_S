@@ -2,13 +2,19 @@ import { describe, expect, it } from "vitest";
 import {
   arcCreationInputSchema,
   artifactPatchSchema,
+  authorizeUniverseCreationRequestSchema,
   characterCollectionArtifactSchema,
   characterRelationshipSchema,
+  conceptReadinessEvaluationSchema,
   continuityReportSchema,
   createCreationSessionRequestSchema,
   createRelationshipRequestSchema,
+  creationArtifactTypeSchema,
   creationProgressEventSchema,
+  creationStageSchema,
   creativeBriefSchema,
+  creativeDecisionSchema,
+  creativeStateAssessmentSchema,
   episodeGenerationRequestSchema,
   generationJobPayloadSchema,
   patchCreationArtifactRequestSchema,
@@ -16,11 +22,14 @@ import {
   qualityEvaluationSchema,
   registerRequestSchema,
   reviewActionRequestSchema,
+  sessionCreativeStateSchema,
   storyArcPlanSchema,
   storyConceptArtifactSchema,
   structuredEpisodeSchema,
   universeBibleSchema,
+  universeCreationBriefArtifactSchema,
   universeCreationInputSchema,
+  userIntentSchema,
 } from "../src/index.js";
 
 const SAMPLE_UUID_1 = "11111111-1111-4111-8111-111111111111";
@@ -479,5 +488,96 @@ describe("contracts: episodes, evaluation, memory & workflows", () => {
       updatedAt: new Date().toISOString(),
     });
     expect(progress.success).toBe(true);
+
+    expect(creationStageSchema.parse("universe_creation_confirmation")).toBe(
+      "universe_creation_confirmation",
+    );
+    expect(creationArtifactTypeSchema.parse("universe_creation_brief")).toBe(
+      "universe_creation_brief",
+    );
+    for (const intent of [
+      "give_feedback",
+      "revise_concept",
+      "explore_alternatives",
+      "request_explanation",
+      "authorize_universe_creation",
+    ]) {
+      expect(userIntentSchema.safeParse(intent).success).toBe(true);
+    }
+
+    const decision = creativeDecisionSchema.safeParse({
+      id: SAMPLE_UUID_1,
+      decisionKey: "protagonist",
+      topic: "protagonist",
+      value: "Audio forensic archivist",
+      status: "user_established",
+      origin: "user",
+      relatedSections: ["protagonistHook", "episode1Hook"],
+      revision: 1,
+      decidedAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    });
+    expect(decision.success).toBe(true);
+
+    const readiness = conceptReadinessEvaluationSchema.safeParse({
+      isReady: true,
+      readinessScore: 86,
+      blockingIssues: [],
+      warnings: [],
+      strengths: ["Strong audio-first hook"],
+      recommendedNextAction: "prepare_universe_brief",
+    });
+    expect(readiness.success).toBe(true);
+
+    const assessment = creativeStateAssessmentSchema.safeParse({
+      userGoal: "Shift protagonist to audio archivist",
+      feedbackTargetTopic: "protagonist",
+      dependentSections: ["protagonistHook", "episode1Hook"],
+      clarificationRequired: false,
+      stageAdvancementAllowed: false,
+      missingInformation: [],
+      rejectedDirectionsDetected: [],
+      establishedDecisionsDetected: [],
+      recommendedAction: "revise_concept",
+      reasoning: "Need to align Episode 1 hook with archivist perspective.",
+    });
+    expect(assessment.success).toBe(true);
+
+    const briefArtifact = universeCreationBriefArtifactSchema.safeParse({
+      sourceConceptArtifactId: SAMPLE_UUID_1,
+      sourceConceptRevision: 2,
+      workingUniverseTitle: "Echo Vault",
+      universeType: "Audio Drama Mystery",
+      genre: "Speculative Mystery",
+      tone: "Claustrophobic noir",
+      settingDirection: "Deep archival cisterns",
+      narrativeFoundation: "Forensic archivist unearths spliced confessions.",
+      creativeDirection: "Audio Drama · Adult",
+      willEstablish: ["World rules", "Key locations", "Main cast"],
+      nextStepsSummary: "Confirm to begin universe building.",
+    });
+    expect(briefArtifact.success).toBe(true);
+    if (briefArtifact.success) {
+      expect(briefArtifact.data.confirmationPrompt).toBe(
+        "Are you ready for me to build this universe?",
+      );
+    }
+
+    expect(
+      authorizeUniverseCreationRequestSchema.safeParse({
+        expectedConceptRevision: 2,
+        expectedBriefRevision: 1,
+        confirmBuild: false,
+      }).success,
+    ).toBe(false);
+    expect(
+      authorizeUniverseCreationRequestSchema.safeParse({
+        expectedConceptRevision: 2,
+        expectedBriefRevision: 1,
+        confirmBuild: true,
+      }).success,
+    ).toBe(true);
+
+    expect(sessionCreativeStateSchema.safeParse({}).success).toBe(true);
   });
 });

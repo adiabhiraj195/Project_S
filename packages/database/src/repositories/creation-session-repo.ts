@@ -1,6 +1,9 @@
 import {
   creativeBriefSchema,
+  sessionCreativeStateSchema,
   type CreativeBrief,
+  type CreativeDecisionStatus,
+  type CreativeDecisionUpdate,
   type CreationAnalyticsEventName,
   type CreationArtifactStatus,
   type CreationArtifactType,
@@ -9,24 +12,31 @@ import {
   type CreationSessionMode,
   type CreationSessionStatus,
   type CreationStage,
+  type SessionCreativeState,
 } from "@story-engine/contracts";
 import type {
   CreationAnalyticsEventEntity,
   CreationAnalyticsRepository,
   CreationArtifactEntity,
   CreationArtifactRepository,
+  CreationDecisionEntity,
+  CreationDecisionRepository,
   CreationMessageEntity,
   CreationMessageRepository,
   CreationSessionEntity,
   CreationSessionRepository,
+  UniverseCreationAuthorizationEntity,
+  UniverseCreationAuthorizationRepository,
 } from "@story-engine/domain";
 import { ConflictError, NotFoundError } from "@story-engine/shared";
 import {
   Prisma,
   type CreationAnalyticsEvent,
   type CreationArtifact,
+  type CreationDecision,
   type CreationMessage,
   type CreationSession,
+  type UniverseCreationAuthorization,
 } from "../client.js";
 import type { DbClient } from "./mappers.js";
 
@@ -56,6 +66,28 @@ function parseCreativeBrief(value: unknown): CreativeBrief {
   return creativeBriefSchema.parse({});
 }
 
+function parseSessionCreativeState(value: unknown): SessionCreativeState {
+  const parsed = sessionCreativeStateSchema.safeParse(asRecord(value));
+  if (parsed.success) {
+    return parsed.data;
+  }
+  return sessionCreativeStateSchema.parse({});
+}
+
+function asStringArray(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter((item): item is string => typeof item === "string" && item.trim().length > 0);
+}
+
+function normalizeDecisionTopicSlug(input: string): string {
+  const cleaned = input
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .slice(0, 64);
+  return cleaned || "general";
+}
+
 function isUniqueConstraintError(error: unknown): boolean {
   return error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002";
 }
@@ -72,11 +104,53 @@ function mapCreationSessionRow(row: CreationSession): CreationSessionEntity {
     stage: row.stage,
     title: row.title,
     briefSummary: parseCreativeBrief(row.briefSummary),
+    creativeState: parseSessionCreativeState(row.creativeState),
     activeArtifactId: row.activeArtifactId,
     activeGenerationRunId: row.activeGenerationRunId,
     version: row.version,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
+  };
+}
+
+function mapCreationDecisionRow(row: CreationDecision): CreationDecisionEntity {
+  return {
+    id: row.id,
+    sessionId: row.sessionId,
+    decisionKey: row.decisionKey,
+    topic: row.topic,
+    value: row.value,
+    status: row.status,
+    origin: row.origin,
+    rationale: row.rationale,
+    relatedSections: asStringArray(row.relatedSections),
+    revision: row.revision,
+    artifactType: row.artifactType ?? null,
+    artifactRevision: row.artifactRevision ?? null,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
+function mapUniverseAuthorizationRow(
+  row: UniverseCreationAuthorization,
+): UniverseCreationAuthorizationEntity {
+  return {
+    id: row.id,
+    sessionId: row.sessionId,
+    userId: row.userId,
+    conceptArtifactId: row.conceptArtifactId,
+    conceptRevision: row.conceptRevision,
+    briefArtifactId: row.briefArtifactId,
+    briefRevision: row.briefRevision,
+    authorizationMethod:
+      row.authorizationMethod === "natural_language" ? "natural_language" : "button",
+    authorizationText: row.authorizationText,
+    idempotencyKey: row.idempotencyKey,
+    universeId: row.universeId,
+    generationRunId: row.generationRunId,
+    jobId: row.jobId,
+    authorizedAt: row.authorizedAt,
   };
 }
 
@@ -137,6 +211,7 @@ export class PrismaCreationSessionRepository implements CreationSessionRepositor
     stage?: CreationStage;
     title: string;
     briefSummary: CreativeBrief;
+    creativeState?: SessionCreativeState;
     activeArtifactId?: string | null;
     activeGenerationRunId?: string | null;
   }): Promise<CreationSessionEntity> {
@@ -151,6 +226,7 @@ export class PrismaCreationSessionRepository implements CreationSessionRepositor
         stage: input.stage ?? "idea_capture",
         title: input.title,
         briefSummary: toJsonValue(input.briefSummary),
+        creativeState: toJsonValue(input.creativeState ?? sessionCreativeStateSchema.parse({})),
         activeArtifactId: input.activeArtifactId ?? null,
         activeGenerationRunId: input.activeGenerationRunId ?? null,
       },
@@ -205,6 +281,7 @@ export class PrismaCreationSessionRepository implements CreationSessionRepositor
       stage: CreationStage;
       title: string;
       briefSummary: CreativeBrief;
+      creativeState: SessionCreativeState;
       activeArtifactId: string | null;
       activeGenerationRunId: string | null;
     }>,
@@ -219,6 +296,9 @@ export class PrismaCreationSessionRepository implements CreationSessionRepositor
       ...(data.stage !== undefined ? { stage: data.stage } : {}),
       ...(data.title !== undefined ? { title: data.title } : {}),
       ...(data.briefSummary !== undefined ? { briefSummary: toJsonValue(data.briefSummary) } : {}),
+      ...(data.creativeState !== undefined
+        ? { creativeState: toJsonValue(data.creativeState) }
+        : {}),
       ...(data.activeArtifactId !== undefined ? { activeArtifactId: data.activeArtifactId } : {}),
       ...(data.activeGenerationRunId !== undefined
         ? { activeGenerationRunId: data.activeGenerationRunId }
@@ -512,5 +592,230 @@ export class PrismaCreationAnalyticsRepository implements CreationAnalyticsRepos
       orderBy: [{ createdAt: "asc" }, { id: "asc" }],
     });
     return rows.map(mapCreationAnalyticsRow);
+  }
+}
+
+export class PrismaCreationDecisionRepository implements CreationDecisionRepository {
+  constructor(private readonly db: DbClient) {}
+
+  async listBySession(
+    sessionId: string,
+    filters?: { status?: CreativeDecisionStatus },
+  ): Promise<CreationDecisionEntity[]> {
+    const rows = await this.db.creationDecision.findMany({
+      where: {
+        sessionId,
+        ...(filters?.status ? { status: filters.status } : {}),
+      },
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+    });
+    return rows.map(mapCreationDecisionRow);
+  }
+
+  async upsertDecision(
+    sessionId: string,
+    update: CreativeDecisionUpdate,
+  ): Promise<CreationDecisionEntity> {
+    const topicSlug = normalizeDecisionTopicSlug(update.topic);
+    const valueSlug = normalizeDecisionTopicSlug(update.value).slice(0, 80);
+    const decisionKey =
+      update.decisionKey ??
+      (update.status === "user_rejected"
+        ? `${topicSlug}:rejected:${valueSlug}`
+        : `${topicSlug}:active`);
+
+    const existing = await this.db.creationDecision.findUnique({
+      where: {
+        sessionId_decisionKey: {
+          sessionId,
+          decisionKey,
+        },
+      },
+    });
+
+    if (existing) {
+      const isExistingUserProtected =
+        existing.status === "user_approved" || existing.status === "user_established";
+      if (isExistingUserProtected && update.origin !== "user" && update.status !== "user_approved") {
+        return mapCreationDecisionRow(existing);
+      }
+      if (existing.status === "user_rejected" && !update.allowOverrideRejected) {
+        return mapCreationDecisionRow(existing);
+      }
+
+      const changed =
+        existing.value !== update.value ||
+        existing.status !== update.status ||
+        existing.origin !== update.origin;
+
+      const row = await this.db.creationDecision.update({
+        where: { id: existing.id },
+        data: {
+          topic: update.topic,
+          value: update.value,
+          status: update.status,
+          origin: update.origin,
+          ...(update.rationale !== undefined ? { rationale: update.rationale } : {}),
+          relatedSections: toJsonValue(update.relatedSections),
+          ...(update.artifactType !== undefined ? { artifactType: update.artifactType } : {}),
+          ...(update.artifactRevision !== undefined
+            ? { artifactRevision: update.artifactRevision }
+            : {}),
+          ...(changed ? { revision: { increment: 1 } } : {}),
+        },
+      });
+      return mapCreationDecisionRow(row);
+    }
+
+    const row = await this.db.creationDecision.create({
+      data: {
+        sessionId,
+        decisionKey,
+        topic: update.topic,
+        value: update.value,
+        status: update.status,
+        origin: update.origin,
+        rationale: update.rationale ?? null,
+        relatedSections: toJsonValue(update.relatedSections),
+        revision: 1,
+        artifactType: update.artifactType ?? null,
+        artifactRevision: update.artifactRevision ?? null,
+      },
+    });
+    return mapCreationDecisionRow(row);
+  }
+
+  async upsertMany(
+    sessionId: string,
+    updates: CreativeDecisionUpdate[],
+  ): Promise<CreationDecisionEntity[]> {
+    const results: CreationDecisionEntity[] = [];
+    for (const item of updates) {
+      results.push(await this.upsertDecision(sessionId, item));
+    }
+    return results;
+  }
+}
+
+export class PrismaUniverseCreationAuthorizationRepository
+  implements UniverseCreationAuthorizationRepository
+{
+  constructor(private readonly db: DbClient) {}
+
+  async create(input: {
+    sessionId: string;
+    userId: string;
+    conceptArtifactId: string;
+    conceptRevision: number;
+    briefArtifactId: string;
+    briefRevision: number;
+    authorizationMethod: "button" | "natural_language";
+    authorizationText?: string | null;
+    idempotencyKey: string;
+    universeId?: string | null;
+    generationRunId?: string | null;
+    jobId?: string | null;
+  }): Promise<{ authorization: UniverseCreationAuthorizationEntity; created: boolean }> {
+    const byKey = await this.findByIdempotencyKey(input.idempotencyKey);
+    if (byKey) {
+      return { authorization: byKey, created: false };
+    }
+    const byRevs = await this.findBySessionAndRevisions(
+      input.sessionId,
+      input.conceptRevision,
+      input.briefRevision,
+    );
+    if (byRevs) {
+      return { authorization: byRevs, created: false };
+    }
+
+    try {
+      const row = await this.db.universeCreationAuthorization.create({
+        data: {
+          sessionId: input.sessionId,
+          userId: input.userId,
+          conceptArtifactId: input.conceptArtifactId,
+          conceptRevision: input.conceptRevision,
+          briefArtifactId: input.briefArtifactId,
+          briefRevision: input.briefRevision,
+          authorizationMethod: input.authorizationMethod,
+          authorizationText: input.authorizationText ?? null,
+          idempotencyKey: input.idempotencyKey,
+          universeId: input.universeId ?? null,
+          generationRunId: input.generationRunId ?? null,
+          jobId: input.jobId ?? null,
+        },
+      });
+      return { authorization: mapUniverseAuthorizationRow(row), created: true };
+    } catch (error) {
+      if (isUniqueConstraintError(error)) {
+        const existing =
+          (await this.findByIdempotencyKey(input.idempotencyKey)) ??
+          (await this.findBySessionAndRevisions(
+            input.sessionId,
+            input.conceptRevision,
+            input.briefRevision,
+          ));
+        if (existing) {
+          return { authorization: existing, created: false };
+        }
+      }
+      throw error;
+    }
+  }
+
+  async findBySessionAndRevisions(
+    sessionId: string,
+    conceptRevision: number,
+    briefRevision: number,
+  ): Promise<UniverseCreationAuthorizationEntity | null> {
+    const row = await this.db.universeCreationAuthorization.findUnique({
+      where: {
+        sessionId_conceptRevision_briefRevision: {
+          sessionId,
+          conceptRevision,
+          briefRevision,
+        },
+      },
+    });
+    return row ? mapUniverseAuthorizationRow(row) : null;
+  }
+
+  async findByIdempotencyKey(
+    idempotencyKey: string,
+  ): Promise<UniverseCreationAuthorizationEntity | null> {
+    const row = await this.db.universeCreationAuthorization.findUnique({
+      where: { idempotencyKey },
+    });
+    return row ? mapUniverseAuthorizationRow(row) : null;
+  }
+
+  async findLatestBySession(
+    sessionId: string,
+  ): Promise<UniverseCreationAuthorizationEntity | null> {
+    const row = await this.db.universeCreationAuthorization.findFirst({
+      where: { sessionId },
+      orderBy: { authorizedAt: "desc" },
+    });
+    return row ? mapUniverseAuthorizationRow(row) : null;
+  }
+
+  async updateDispatchRefs(
+    id: string,
+    data: Partial<{
+      universeId: string | null;
+      generationRunId: string | null;
+      jobId: string | null;
+    }>,
+  ): Promise<UniverseCreationAuthorizationEntity> {
+    const row = await this.db.universeCreationAuthorization.update({
+      where: { id },
+      data: {
+        ...(data.universeId !== undefined ? { universeId: data.universeId } : {}),
+        ...(data.generationRunId !== undefined ? { generationRunId: data.generationRunId } : {}),
+        ...(data.jobId !== undefined ? { jobId: data.jobId } : {}),
+      },
+    });
+    return mapUniverseAuthorizationRow(row);
   }
 }
