@@ -1,16 +1,23 @@
 import { describe, expect, it } from "vitest";
 import {
   arcCreationInputSchema,
+  artifactPatchSchema,
+  characterCollectionArtifactSchema,
   characterRelationshipSchema,
   continuityReportSchema,
+  createCreationSessionRequestSchema,
   createRelationshipRequestSchema,
+  creationProgressEventSchema,
+  creativeBriefSchema,
   episodeGenerationRequestSchema,
   generationJobPayloadSchema,
+  patchCreationArtifactRequestSchema,
   proposedMemoryChangeSchema,
   qualityEvaluationSchema,
   registerRequestSchema,
   reviewActionRequestSchema,
   storyArcPlanSchema,
+  storyConceptArtifactSchema,
   structuredEpisodeSchema,
   universeBibleSchema,
   universeCreationInputSchema,
@@ -397,5 +404,80 @@ describe("contracts: episodes, evaluation, memory & workflows", () => {
       rejectedProposalIds: [],
     });
     expect(review.success).toBe(true);
+  });
+
+  it("validates Creation Studio brief, concept, patch, session request, and SSE progress schemas", () => {
+    const brief = creativeBriefSchema.parse({
+      premise: "Lighthouse keepers hear forbidden transmissions.",
+      userConstraints: ["No gore"],
+      delegatedDimensions: ["tone"],
+    });
+    expect(brief.requestedFormat).toBe("audio_drama");
+    expect(brief.requestedDurationMinutes).toBe(7);
+
+    const concept = storyConceptArtifactSchema.safeParse({
+      title: "Tideglass Archipelago",
+      logline: "Signal keepers trace a phantom harbor chime.",
+      premise: "Lighthouse towers channel acoustic memory.",
+      genre: "Speculative Mystery",
+      tone: "Atmospheric noir",
+      targetAudience: "Adult",
+      settingHook: "Seven volcanic islands in thick sea fog.",
+      protagonistHook: "Chief Keeper Mara Vance.",
+      centralConflict: "Tower Four wakes after decades of silence.",
+      episode1Hook: "A distress bell tolls from empty water.",
+    });
+    expect(concept.success).toBe(true);
+
+    const chars = characterCollectionArtifactSchema.safeParse({
+      characters: [
+        {
+          id: "char_mara",
+          name: "Mara Vance",
+          role: "Protagonist",
+          profile: { personalityTraits: ["Observant"] },
+          voiceProfile: { voiceDescription: "Measured alto with crisp diction" },
+        },
+      ],
+    });
+    expect(chars.success).toBe(true);
+
+    const patch = artifactPatchSchema.safeParse({
+      targetArtifactType: "story_concept",
+      baseRevision: 1,
+      operation: "replace_field",
+      path: "tone",
+      value: "Dark maritime thriller",
+      reason: "User asked for darker tone",
+      affectedFields: ["tone"],
+    });
+    expect(patch.success).toBe(true);
+
+    const sessionReq = createCreationSessionRequestSchema.safeParse({
+      initialIdea: "A noir detective in a submerged tram city.",
+    });
+    expect(sessionReq.success).toBe(true);
+
+    const badPatchReq = patchCreationArtifactRequestSchema.safeParse({
+      expectedRevision: 1,
+    });
+    expect(badPatchReq.success).toBe(false);
+
+    const progress = creationProgressEventSchema.safeParse({
+      sessionId: SAMPLE_UUID_1,
+      stage: "universe_building",
+      status: "active",
+      activeArtifactId: SAMPLE_UUID_2,
+      activeArtifactType: "story_concept",
+      activeArtifactRevision: 1,
+      activeGenerationRunId: SAMPLE_UUID_3,
+      workflowType: "universe",
+      runStatus: "running",
+      currentNode: "worldRules",
+      progressPercent: 28,
+      message: "Building rules...",
+      updatedAt: new Date().toISOString(),
+    });
+    expect(progress.success).toBe(true);
   });
 });

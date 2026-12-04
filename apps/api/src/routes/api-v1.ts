@@ -14,6 +14,7 @@ import { createAuthMiddleware } from "../middleware/auth.js";
 import { AuthService } from "../modules/auth/auth-service.js";
 import { createAuthRouter } from "../modules/auth/routes.js";
 import { createCharactersAndRelationshipsRouter } from "../modules/characters/routes.js";
+import { createCreationSessionsRouter } from "../modules/creation-sessions/routes.js";
 import { createEpisodesRouter } from "../modules/episodes/routes.js";
 import type { JobDispatcher } from "../modules/generation-runs/job-dispatcher.js";
 import { createGenerationRunsRouter } from "../modules/generation-runs/routes.js";
@@ -113,6 +114,18 @@ export function createApiV1Router(deps: ApiV1Dependencies): Router {
     createGenerationRunsRouter({
       generationRunService,
       ...(deps.jobDispatcher ? { jobDispatcher: deps.jobDispatcher } : {}),
+      authMiddleware,
+    }),
+  );
+
+  router.use(
+    createCreationSessionsRouter({
+      uow: deps.uow,
+      generationRunService,
+      ...(deps.jobDispatcher ? { jobDispatcher: deps.jobDispatcher } : {}),
+      ...(deps.generationRateLimitMax !== undefined
+        ? { generationRateLimitMax: deps.generationRateLimitMax }
+        : {}),
       authMiddleware,
     }),
   );

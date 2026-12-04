@@ -60,10 +60,18 @@ function toSafeErrorPayload(
   };
 }
 
+export type GenerationRunLifecycleEvent = {
+  runId: string;
+  userId: string;
+  workflowType: GenerationJobPayload["workflowType"];
+  status: "awaiting_review" | "approved" | "rejected" | "failed";
+};
+
 export function createGenerationJobProcessor(deps: {
   repos: RepositoryRegistry;
   executors: WorkflowExecutorRegistry;
   logger: AppLogger;
+  onRunLifecycleEvent?: (event: GenerationRunLifecycleEvent) => Promise<void>;
 }) {
   return async (job: Job<GenerationJobPayload & { resumeData?: Record<string, unknown> }>) => {
     const parsed = generationJobPayloadSchema.safeParse(job.data);
@@ -149,6 +157,23 @@ export function createGenerationJobProcessor(deps: {
         { durationMs: Date.now() - startedMs, status: outcome.status },
         "generation_job_completed",
       );
+      if (deps.onRunLifecycleEvent) {
+        try {
+          await deps.onRunLifecycleEvent({
+            runId: run.id,
+            userId: run.userId,
+            workflowType: run.workflowType,
+            status: outcome.status,
+          });
+        } catch (observerError) {
+          jobLog.warn(
+            {
+              err: observerError instanceof Error ? observerError.message : String(observerError),
+            },
+            "generation_run_lifecycle_observer_error",
+          );
+        }
+      }
       return { status: outcome.status };
     } catch (error) {
       const terminal = isTerminalError(error);
@@ -173,6 +198,23 @@ export function createGenerationJobProcessor(deps: {
           error: safeErr,
           completedAt: new Date(),
         });
+        if (deps.onRunLifecycleEvent) {
+          try {
+            await deps.onRunLifecycleEvent({
+              runId: run.id,
+              userId: run.userId,
+              workflowType: run.workflowType,
+              status: "failed",
+            });
+          } catch (observerError) {
+            jobLog.warn(
+              {
+                err: observerError instanceof Error ? observerError.message : String(observerError),
+              },
+              "generation_run_lifecycle_observer_error",
+            );
+          }
+        }
       } else {
         await deps.repos.generationRuns.update(run.id, {
           error: safeErr,

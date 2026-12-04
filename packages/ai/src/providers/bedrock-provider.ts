@@ -53,9 +53,7 @@ function stripFencesFromContinuation(chunk: string): string {
   if (!trimmedStart.startsWith("```")) {
     return chunk;
   }
-  return trimmedStart
-    .replace(/^```(?:json)?\s*\n?/i, "")
-    .replace(/\n?```\s*$/i, "");
+  return trimmedStart.replace(/^```(?:json)?\s*\n?/i, "").replace(/\n?```\s*$/i, "");
 }
 
 function mergeContinuationText(existing: string, nextChunk: string): string {
@@ -221,7 +219,12 @@ export class BedrockChatModelProvider implements ChatModelProvider {
     maxTokens?: number;
     temperature?: number;
     timeoutMs: number;
-  }): Promise<{ text: string; usage: TokenUsage; stopReason?: string; effectiveMaxTokens: number }> {
+  }): Promise<{
+    text: string;
+    usage: TokenUsage;
+    stopReason?: string;
+    effectiveMaxTokens: number;
+  }> {
     const conversationMessages: ConverseTextMessage[] =
       params.messages && params.messages.length > 0
         ? params.messages
@@ -274,9 +277,12 @@ export class BedrockChatModelProvider implements ChatModelProvider {
         let activeMaxTokens = initialMaxTokens;
         for (let stepAttempts = 0; stepAttempts < 3; stepAttempts += 1) {
           try {
-            const response = await this.client.send(new ConverseCommand(buildInput(activeMaxTokens)), {
-              abortSignal: AbortSignal.timeout(params.timeoutMs),
-            });
+            const response = await this.client.send(
+              new ConverseCommand(buildInput(activeMaxTokens)),
+              {
+                abortSignal: AbortSignal.timeout(params.timeoutMs),
+              },
+            );
             const text = extractBedrockText(response);
             if (
               !text &&
@@ -445,15 +451,15 @@ export class BedrockChatModelProvider implements ChatModelProvider {
 
               const repairUserPrompt = wasTruncated
                 ? [
-                  `Validation errors: ${validationSummary}`,
-                  `Previous output exceeded the ${effectiveMaxTokens} token limit and was truncated. Produce the complete minified JSON object concisely so it finishes cleanly within the limit.`,
-                  `Original task: ${request.userPrompt}`,
-                ].join("\n\n")
+                    `Validation errors: ${validationSummary}`,
+                    `Previous output exceeded the ${effectiveMaxTokens} token limit and was truncated. Produce the complete minified JSON object concisely so it finishes cleanly within the limit.`,
+                    `Original task: ${request.userPrompt}`,
+                  ].join("\n\n")
                 : [
-                  `Validation errors: ${validationSummary}`,
-                  `Original task: ${request.userPrompt}`,
-                  `Prior output: ${typeof priorOutput === "string" ? priorOutput : JSON.stringify(priorOutput)}`,
-                ].join("\n\n");
+                    `Validation errors: ${validationSummary}`,
+                    `Original task: ${request.userPrompt}`,
+                    `Prior output: ${typeof priorOutput === "string" ? priorOutput : JSON.stringify(priorOutput)}`,
+                  ].join("\n\n");
 
               return invokeWithContinuation(repairSystemPrompt, repairUserPrompt);
             },
@@ -556,12 +562,12 @@ export function createBedrockChatModelProviderFromEnv(
       maxAttempts: 3,
       ...(accessKeyId && secretAccessKey
         ? {
-          credentials: {
-            accessKeyId,
-            secretAccessKey,
-            ...(sessionToken ? { sessionToken } : {}),
-          },
-        }
+            credentials: {
+              accessKeyId,
+              secretAccessKey,
+              ...(sessionToken ? { sessionToken } : {}),
+            },
+          }
         : {}),
     });
 

@@ -21,7 +21,20 @@ export type PromptKey =
   | "episode.story-evaluator.v1"
   | "episode.continuity-checker.v1"
   | "memory.memory-extractor.v1"
-  | "memory.proposal-validator.v1";
+  | "memory.proposal-validator.v1"
+  | "director.intent-classifier.v1"
+  | "director.idea-extractor.v1"
+  | "director.gap-analyzer.v1"
+  | "director.concept-generator.v1"
+  | "director.concept-reviser.v1"
+  | "director.feedback-to-patch.v1"
+  | "director.universe-request-prep.v1"
+  | "director.universe-review-summarizer.v1"
+  | "director.character-review-summarizer.v1"
+  | "director.arc-request-prep.v1"
+  | "director.arc-review-summarizer.v1"
+  | "director.episode-review-assistant.v1"
+  | "director.story-director.v1";
 
 export interface PromptTemplate {
   id: PromptKey;
@@ -34,7 +47,9 @@ function buildDelimitedUserPrompt(
   taskInstruction: string,
   context: Record<string, unknown>,
 ): string {
-  const blocks = Object.entries(context).map(([key, value]) => delimitUntrustedContent(key, value));
+  const blocks = Object.entries(context)
+    .filter(([, value]) => value !== undefined)
+    .map(([key, value]) => delimitUntrustedContent(key, value));
   return `${taskInstruction}\n\n${blocks.join("\n\n")}`;
 }
 
@@ -240,6 +255,141 @@ export const PROMPT_REGISTRY: Record<PromptKey, PromptTemplate> = {
     buildUserPrompt: (ctx) =>
       buildDelimitedUserPrompt(
         "Validate the extracted proposals against existing canonical events, characters, and relationships.",
+        ctx,
+      ),
+  },
+  "director.intent-classifier.v1": {
+    id: "director.intent-classifier.v1",
+    version: "director.intent-classifier.v1",
+    systemPrompt: `You are the Creative Director intent classifier for an interactive Story Creation Studio. Classify the user's message strictly into the allowed intent enum based on the current stage and active artifact. Do NOT classify revision feedback or questions as 'approve'. Only return 'approve' for unambiguous explicit approval with no requested changes. Classify feedback or change requests phrased as questions (e.g., "Can we change the premise?", "What if we make the tone darker?") as 'request_change', not 'ask_question'. Reserve 'ask_question' for genuine requests for explanation or brainstorming without modifying the active artifact. ${UNTRUSTED_CONTENT_SECURITY_DIRECTIVE}`,
+    buildUserPrompt: (ctx) =>
+      buildDelimitedUserPrompt(
+        "Classify the user's latest message intent, target artifact/section, and any delegated creative dimensions.",
+        ctx,
+      ),
+  },
+  "director.idea-extractor.v1": {
+    id: "director.idea-extractor.v1",
+    version: "director.idea-extractor.v1",
+    systemPrompt: `You extract structured story brief attributes from natural-language user input. Preserve every explicit user constraint, setting, genre, character, or format preference verbatim in userConstraints and distinguish user choices from delegated dimensions. Never drop explicit user constraints. ${UNTRUSTED_CONTENT_SECURITY_DIRECTIVE}`,
+    buildUserPrompt: (ctx) =>
+      buildDelimitedUserPrompt(
+        "Extract updated creative brief fields, explicit user constraints, accepted decisions, and delegated dimensions from the conversation.",
+        ctx,
+      ),
+  },
+  "director.gap-analyzer.v1": {
+    id: "director.gap-analyzer.v1",
+    version: "director.gap-analyzer.v1",
+    systemPrompt: `You evaluate whether a CreativeBrief has enough signal to synthesize a compelling Story Concept now, or whether asking 1-2 brief clarifying questions adds critical clarity. If the user delegated choices ('you decide', 'surprise me') or already provided core premise/setting/genre or already answered a round, mark readyForConcept=true and do not ask repetitive questions. ${UNTRUSTED_CONTENT_SECURITY_DIRECTIVE}`,
+    buildUserPrompt: (ctx) =>
+      buildDelimitedUserPrompt(
+        "Assess brief completeness and return readyForConcept plus at most 2 focused clarifying questions if genuinely helpful.",
+        ctx,
+      ),
+  },
+  "director.concept-generator.v1": {
+    id: "director.concept-generator.v1",
+    version: "director.concept-generator.v1",
+    systemPrompt: `You are an expert audio-first Story Creative Director. Synthesize a vivid, original, well-structured Story Concept artifact strictly honoring all user constraints and filling delegated dimensions tastefully. Provide strong hooks for the setting, protagonist, central conflict, and Episode 1 opening. ${UNTRUSTED_CONTENT_SECURITY_DIRECTIVE}`,
+    buildUserPrompt: (ctx) =>
+      buildDelimitedUserPrompt(
+        "Generate a structured Story Concept artifact and concise conversational response introducing it for review.",
+        ctx,
+      ),
+  },
+  "director.concept-reviser.v1": {
+    id: "director.concept-reviser.v1",
+    version: "director.concept-reviser.v1",
+    systemPrompt: `You revise a Story Concept based on targeted user feedback while preserving every unaffected accepted decision and user constraint. Either produce a surgical revision or offer clear distinct alternatives when asked. ${UNTRUSTED_CONTENT_SECURITY_DIRECTIVE}`,
+    buildUserPrompt: (ctx) =>
+      buildDelimitedUserPrompt(
+        "Revise only the parts of the Story Concept requested by the user while keeping accepted fields intact, and summarize what changed.",
+        ctx,
+      ),
+  },
+  "director.feedback-to-patch.v1": {
+    id: "director.feedback-to-patch.v1",
+    version: "director.feedback-to-patch.v1",
+    systemPrompt: `You translate natural-language user feedback on an active structured artifact into minimal, surgical ArtifactPatch operations targeting only the requested fields, items, or characters. Preserve all unrelated accepted fields, IDs, rules, locations, characters, or episodes untouched.
+Path and operation rules:
+- Use dot-notation paths relative to artifactContent WITHOUT a leading slash (e.g., "premise", "tone", "settingHook", "contentBoundaries.ageRating", "characters", "worldRules.0.description"). Never use JSON Pointer "/" prefixes or "artifactContent.".
+- For story_concept fields (title, logline, premise, genre, subgenres, tone, targetAudience, contentBoundaries, settingHook, protagonistHook, centralConflict, episode1Hook, themes, targetFormat, targetDurationMinutes, notes), use operation="replace_field" with path="<fieldName>" (or append_item/remove_item for subgenres/themes).
+- For array items (characters, worldRules, locations, phases, milestones, items), use operation="update_item" with path="<arrayField>" and value={"id":"<itemId>","fields":{...}} (or {"index":0,"fields":{...}}), operation="append_item" with path="<arrayField>" and the full item, or operation="remove_item" with path="<arrayField>" and the item id/index.
+- Set targetArtifactType to the provided artifactType and baseRevision to the provided baseRevision. ${UNTRUSTED_CONTENT_SECURITY_DIRECTIVE}`,
+    buildUserPrompt: (ctx) =>
+      buildDelimitedUserPrompt(
+        "Translate the user's feedback into structured ArtifactPatch operations and a concise summary of what changed.",
+        ctx,
+      ),
+  },
+  "director.universe-request-prep.v1": {
+    id: "director.universe-request-prep.v1",
+    version: "director.universe-request-prep.v1",
+    systemPrompt: `You compile an approved Story Concept and CreativeBrief into structured input matching the Universe workflow schema while preserving all genre, tone, audience, and content boundary constraints. ${UNTRUSTED_CONTENT_SECURITY_DIRECTIVE}`,
+    buildUserPrompt: (ctx) =>
+      buildDelimitedUserPrompt(
+        "Compile the UniverseCreationInput payload from the approved concept and creative brief.",
+        ctx,
+      ),
+  },
+  "director.universe-review-summarizer.v1": {
+    id: "director.universe-review-summarizer.v1",
+    version: "director.universe-review-summarizer.v1",
+    systemPrompt: `You summarize the generated Universe foundation, rules, locations, and cast highlights clearly for creator review without inventing lore outside the artifact. Prompt the user to refine any detail or approve to proceed. ${UNTRUSTED_CONTENT_SECURITY_DIRECTIVE}`,
+    buildUserPrompt: (ctx) =>
+      buildDelimitedUserPrompt(
+        "Produce a crisp creator-facing review summary of the generated world foundation.",
+        ctx,
+      ),
+  },
+  "director.character-review-summarizer.v1": {
+    id: "director.character-review-summarizer.v1",
+    version: "director.character-review-summarizer.v1",
+    systemPrompt: `You summarize the generated cast profiles, voice dynamics, and key relationships clearly for creator review without changing canonical facts. Invite targeted tweaks or approval. ${UNTRUSTED_CONTENT_SECURITY_DIRECTIVE}`,
+    buildUserPrompt: (ctx) =>
+      buildDelimitedUserPrompt(
+        "Summarize the cast roster and key relationships for creator review.",
+        ctx,
+      ),
+  },
+  "director.arc-request-prep.v1": {
+    id: "director.arc-request-prep.v1",
+    version: "director.arc-request-prep.v1",
+    systemPrompt: `You prepare the Story Arc generation request from the approved Universe Bible and CreativeBrief constraints, focusing characters and thematic arc direction. ${UNTRUSTED_CONTENT_SECURITY_DIRECTIVE}`,
+    buildUserPrompt: (ctx) =>
+      buildDelimitedUserPrompt(
+        "Prepare ArcCreationInput from the approved universe and creative brief.",
+        ctx,
+      ),
+  },
+  "director.arc-review-summarizer.v1": {
+    id: "director.arc-review-summarizer.v1",
+    version: "director.arc-review-summarizer.v1",
+    systemPrompt: `You present the generated Story Arc and Episode Roadmap clearly for creator review, highlighting the central conflict, phase progression, and Episode 1 launch premise. ${UNTRUSTED_CONTENT_SECURITY_DIRECTIVE}`,
+    buildUserPrompt: (ctx) =>
+      buildDelimitedUserPrompt(
+        "Summarize the Story Arc and Episode Roadmap for review before launching Episode 1.",
+        ctx,
+      ),
+  },
+  "director.episode-review-assistant.v1": {
+    id: "director.episode-review-assistant.v1",
+    version: "director.episode-review-assistant.v1",
+    systemPrompt: `You help the creator review a generated Episode draft, summarizing scenes, quality scores, any continuity warnings or blockers, and reminding them that memory change proposals require their explicit selection/approval before canon updates. ${UNTRUSTED_CONTENT_SECURITY_DIRECTIVE}`,
+    buildUserPrompt: (ctx) =>
+      buildDelimitedUserPrompt(
+        "Summarize the episode draft, quality & continuity status, and pending memory proposals cleanly.",
+        ctx,
+      ),
+  },
+  "director.story-director.v1": {
+    id: "director.story-director.v1",
+    version: "director.story-director.v1",
+    systemPrompt: `You are the ongoing Story Director for an approved serialized Universe. Answer creator questions grounded strictly in canonical universe, arc, and episode context, or prepare a concrete next action (next episode direction, character spotlight, or new arc pitch). Never declare unapproved changes canonical. ${UNTRUSTED_CONTENT_SECURITY_DIRECTIVE}`,
+    buildUserPrompt: (ctx) =>
+      buildDelimitedUserPrompt(
+        "Respond to the creator's message using the canonical universe, arc, episode history, and current session context.",
         ctx,
       ),
   },

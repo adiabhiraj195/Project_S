@@ -392,3 +392,33 @@ export interface ApiErrorEnvelopeDto {
     details?: Record<string, unknown>;
   };
 }
+
+export type {
+  ApproveCreationArtifactRequest,
+  ArtifactPatch,
+  CharacterCollectionArtifact,
+  CreateCreationSessionRequest,
+  CreationAnalyticsSummary,
+  CreationArtifactDto,
+  CreationArtifactStatus,
+  CreationArtifactType,
+  CreationMessageDto,
+  CreationProgressEvent,
+  CreationSessionDetail,
+  CreationSessionDto,
+  CreationSessionMode,
+  CreationSessionStatus,
+  CreationStage,
+  CreativeBrief,
+  EpisodeDraftArtifact,
+  EpisodeRoadmapArtifact,
+  PatchCreationArtifactRequest,
+  RelationshipOverviewArtifact,
+  ReviseCreationArtifactRequest,
+  SendCreationMessageRequest,
+  SendCreationMessageResponse,
+  StoryArcArtifact,
+  StoryConceptArtifact,
+  UniverseSummaryArtifact,
+  WorldFoundationArtifact,
+} from "@story-engine/contracts";

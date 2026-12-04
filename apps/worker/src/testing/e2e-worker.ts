@@ -645,6 +645,340 @@ function buildDeterministicE2EResponses(
           : [],
       };
     }
+    case "director.intent-classifier.v1": {
+      const prompt = request.userPrompt;
+      const lower = prompt.toLowerCase();
+      const stageMatch = /"stage"\s*:\s*"([^"]+)"/.exec(prompt);
+      const stage = stageMatch?.[1] ?? "idea_capture";
+      const msgMatch = /"userMessage"\s*:\s*"([\s\S]*?)"\s*\n/.exec(prompt);
+      const userMsg = (msgMatch?.[1] ?? lower).toLowerCase();
+
+      if (userMsg.includes("you decide") || userMsg.includes("surprise me")) {
+        return {
+          intent: "delegate_to_ai",
+          confidence: 0.96,
+          delegatedDimensions: ["genre", "tone", "protagonist", "setting"],
+          summaryForUser: "Delegating remaining creative choices to the Director.",
+        };
+      }
+      if (userMsg.includes("?") && !userMsg.includes("change")) {
+        return {
+          intent: "ask_question",
+          confidence: 0.9,
+          delegatedDimensions: [],
+          summaryForUser: "Answering question.",
+        };
+      }
+      if (
+        (userMsg.includes("approve") || userMsg.includes("looks great")) &&
+        !userMsg.includes("change") &&
+        !userMsg.includes("but") &&
+        stage !== "idea_capture"
+      ) {
+        return {
+          intent: "approve",
+          confidence: 0.95,
+          delegatedDimensions: [],
+          summaryForUser: "Explicitly approving active review artifact.",
+        };
+      }
+      if (
+        stage !== "idea_capture" &&
+        (userMsg.includes("change") ||
+          userMsg.includes("tweak") ||
+          userMsg.includes("darker") ||
+          userMsg.includes("tone") ||
+          userMsg.includes("make ") ||
+          userMsg.includes("focus ") ||
+          userMsg.includes("revise") ||
+          userMsg.includes("rename"))
+      ) {
+        return {
+          intent: "request_change",
+          confidence: 0.92,
+          delegatedDimensions: [],
+          summaryForUser: "Applying requested targeted revision.",
+        };
+      }
+      if (stage === "completed" || stage === "story_director") {
+        return {
+          intent: "direct_episode",
+          confidence: 0.9,
+          delegatedDimensions: [],
+          summaryForUser: "Processing Story Director command.",
+        };
+      }
+      return {
+        intent: "provide_idea",
+        confidence: 0.92,
+        delegatedDimensions: [],
+        summaryForUser: "Capturing story idea.",
+      };
+    }
+    case "director.idea-extractor.v1": {
+      const msgMatch =
+        /<UNTRUSTED_CONTENT name="latestUserMessage">\s*([\s\S]*?)\s*<\/UNTRUSTED_CONTENT>/.exec(
+          request.userPrompt,
+        );
+      const rawText = (msgMatch?.[1] ?? "").replace(/^"|"$/g, "").trim();
+      const lower = rawText.toLowerCase();
+      return {
+        titleHint: lower.includes("lighthouse") ? "Tideglass Archipelago" : undefined,
+        premise:
+          rawText && !isNaN(rawText.length) && !lower.includes("you decide")
+            ? rawText
+            : "Lighthouse keepers guard mist-veiled basalt islands with harmonic lenses when phantom echoes fracture every compass.",
+        genre: lower.includes("sci-fi")
+          ? "Sci-Fi Noir"
+          : lower.includes("fantasy")
+            ? "Gaslamp Fantasy"
+            : "Speculative Mystery",
+        subgenres: ["Audio Drama", "Atmospheric Thriller"],
+        tone: lower.includes("darker") ? "Dark and tense" : "Atmospheric and suspenseful",
+        targetAudience: "Adult",
+        settingSummary: "Basalt volcanic islands connected by brass resonance lighthouses.",
+        protagonistConcept: "Chief Lighthouse Keeper Mara Vance, meticulous acoustic technician.",
+        antagonistConcept: "A sunken resonance beacon broadcasting fractured memories.",
+        centralConflict: "An unauthorized phantom signal lures ships into the shoals.",
+        themes: ["Memory", "Duty", "Truth beneath fog"],
+        requestedFormat: "audio_drama",
+        requestedDurationMinutes: 7,
+        targetEpisodeCount: 5,
+        explicitUserConstraints: rawText ? [rawText] : [],
+        delegatedDimensions: lower.includes("you decide")
+          ? ["genre", "tone", "protagonist", "setting"]
+          : [],
+        openQuestions: [],
+      };
+    }
+    case "director.gap-analyzer.v1": {
+      const userPrompt = request.userPrompt;
+      const priorMatch = /<UNTRUSTED_CONTENT name="priorAssistantQuestions">\s*(\d+)/.exec(
+        userPrompt,
+      );
+      const priorCount = priorMatch?.[1] ? Number(priorMatch[1]) : 0;
+      const msgMatch =
+        /<UNTRUSTED_CONTENT name="latestUserMessage">\s*"?(.*?)"?\s*<\/UNTRUSTED_CONTENT>/s.exec(
+          userPrompt,
+        );
+      const msgText = (msgMatch?.[1] ?? "").trim();
+      const words = msgText.split(/\s+/).filter(Boolean).length;
+      const lower = msgText.toLowerCase();
+      const sparse =
+        priorCount === 0 &&
+        words > 0 &&
+        words < 6 &&
+        !lower.includes("you decide") &&
+        !lower.includes("surprise");
+      if (sparse) {
+        return {
+          readyForConcept: false,
+          questions: [
+            "What mood fits best (tense noir, eerie horror, or adventurous wonder)?",
+            "Who should anchor the perspective as our lead?",
+          ],
+          rationale: "Need brief mood/protagonist signal before drafting concept.",
+        };
+      }
+      return {
+        readyForConcept: true,
+        questions: [],
+        rationale: "Sufficient creative direction captured to draft Story Concept.",
+      };
+    }
+    case "director.concept-generator.v1": {
+      return {
+        concept: {
+          title: "Tideglass Archipelago",
+          logline:
+            "On seven basalt islands linked by acoustic lighthouse lenses, the senior keeper traces a dead signal before fog swallows the fleet.",
+          premise:
+            "Lighthouse keepers guard treacherous maritime lanes with tuned glass resonators until an unauthorized phantom broadcast threatens to shatter every beacon.",
+          genre: "Speculative Mystery",
+          subgenres: ["Audio Noir", "Maritime Suspense"],
+          tone: "Atmospheric and suspenseful",
+          targetAudience: "Adult",
+          contentBoundaries: { ageRating: "TV-14", exclusions: ["Graphic gore"] },
+          settingHook: "Seven volcanic sea-stacks connected by brass harmonic lighthouses.",
+          protagonistHook:
+            "Mara Vance, Chief Keeper of North Spire who hears dissonance no instrument logs.",
+          centralConflict: "Submerged Tower Four awakens, bending every harbor beam off course.",
+          episode1Hook:
+            "During midnight watch, a shattered glass resonator replays a sailor's lost distress call from ten years ago.",
+          themes: ["Memory", "Legacy", "Watchfulness"],
+          targetFormat: "audio_drama",
+          targetDurationMinutes: 7,
+        },
+        assistantMessage:
+          "I've synthesized the **Tideglass Archipelago** Story Concept. Inspect the title, hooks, and boundaries on the right — edit anything inline, ask me for tweaks, or approve to build your Universe.",
+        alternatives: [],
+      };
+    }
+    case "director.concept-reviser.v1":
+    case "director.feedback-to-patch.v1": {
+      const artifactMatch = /"artifactType"\s*:\s*"([^"]+)"/.exec(request.userPrompt);
+      const typeMatch =
+        artifactMatch?.[1] ??
+        /<UNTRUSTED_CONTENT name="artifactType">\s*"?([a-z_]+)"?/i.exec(request.userPrompt)?.[1] ??
+        "story_concept";
+      const rev = extractNumberFromPrompt(request.userPrompt, "baseRevision", 1);
+      const feedbackMatch =
+        /<UNTRUSTED_CONTENT name="feedback">\s*"?([\s\S]*?)"?\s*<\/UNTRUSTED_CONTENT>/.exec(
+          request.userPrompt,
+        );
+      const feedbackText = (feedbackMatch?.[1] ?? "tighter suspense").trim();
+
+      if (typeMatch === "world_foundation") {
+        return {
+          patches: [
+            {
+              targetArtifactType: "world_foundation",
+              baseRevision: rev,
+              operation: "replace_field",
+              path: "tone",
+              value: feedbackText.toLowerCase().includes("darker")
+                ? "Dark, claustrophobic, and relentless"
+                : "High-tension maritime noir",
+              reason: `Updated world tone per feedback: ${feedbackText}`,
+              affectedFields: ["tone"],
+            },
+          ],
+          summary: `Updated only the World Foundation tone based on "${feedbackText}", keeping all locations and rules intact.`,
+          needsFullRegenerate: false,
+        };
+      }
+      if (typeMatch === "character_collection") {
+        return {
+          patches: [
+            {
+              targetArtifactType: "character_collection",
+              baseRevision: rev,
+              operation: "update_item",
+              path: "characters",
+              value: {
+                index: 0,
+                fields: {
+                  role: "Reluctant Chief Inspector",
+                },
+              },
+              reason: `Updated primary character role per feedback: ${feedbackText}`,
+              affectedFields: ["characters"],
+            },
+          ],
+          summary: `Updated the lead character profile per "${feedbackText}" without touching the rest of the cast.`,
+          needsFullRegenerate: false,
+        };
+      }
+      if (typeMatch === "episode_roadmap") {
+        return {
+          patches: [
+            {
+              targetArtifactType: "episode_roadmap",
+              baseRevision: rev,
+              operation: "update_item",
+              path: "items",
+              value: {
+                index: 0,
+                fields: {
+                  endingType: "cliffhanger",
+                },
+              },
+              reason: `Updated Episode 1 roadmap item ending per feedback: ${feedbackText}`,
+              affectedFields: ["items"],
+            },
+          ],
+          summary: `Adjusted Episode 1 roadmap stakes per "${feedbackText}" while preserving episodes 2+.`,
+          needsFullRegenerate: false,
+        };
+      }
+      if (typeMatch === "story_arc") {
+        return {
+          patches: [
+            {
+              targetArtifactType: "story_arc",
+              baseRevision: rev,
+              operation: "replace_field",
+              path: "tone",
+              value: "Urgent mystery escalation",
+              reason: `Adjusted Story Arc tone per feedback: ${feedbackText}`,
+              affectedFields: ["tone"],
+            },
+          ],
+          summary: `Refined Story Arc pacing per "${feedbackText}" while preserving milestones and roadmap.`,
+          needsFullRegenerate: false,
+        };
+      }
+      return {
+        patches: [
+          {
+            targetArtifactType: "story_concept",
+            baseRevision: rev,
+            operation: "replace_field",
+            path: "tone",
+            value: feedbackText.toLowerCase().includes("darker")
+              ? "Dark maritime suspense"
+              : "High-stakes atmospheric noir",
+            reason: `Applied user concept feedback: ${feedbackText}`,
+            affectedFields: ["tone"],
+          },
+        ],
+        summary: `Updated the Story Concept tone per "${feedbackText}" while preserving your approved premise and hooks.`,
+        needsFullRegenerate: false,
+      };
+    }
+    case "director.universe-request-prep.v1":
+      return {
+        name: "Tideglass Archipelago",
+        concept:
+          "Lighthouse keepers guard maritime lanes using harmonic fog-lenses until an ancient signal disrupts every compass.",
+        genre: "Speculative Mystery",
+        subgenres: ["Audio Noir"],
+        tone: "Atmospheric and suspenseful",
+        targetAudience: "Adult",
+        contentBoundaries: { ageRating: "TV-14", exclusions: ["Graphic gore"] },
+      };
+    case "director.universe-review-summarizer.v1":
+    case "director.character-review-summarizer.v1":
+    case "director.arc-review-summarizer.v1":
+    case "director.episode-review-assistant.v1":
+      return {
+        message:
+          promptId === "director.episode-review-assistant.v1"
+            ? "Episode 1 draft is ready! Listen with audio playback or read the script in the panel. Pending memory proposals stay uncommitted until you explicitly review and check the ones you want to approve."
+            : promptId === "director.arc-review-summarizer.v1"
+              ? "Your Story Arc and Episode Roadmap are ready. Inspect Episode 1 and milestones on the right, request tweaks, or approve to launch Episode 1 automatically."
+              : "Your Universe draft is ready for review! Check the rules, locations, and characters on the right, make any edits, or click Approve to advance.",
+      };
+    case "director.arc-request-prep.v1": {
+      const universeMatch = /<UNTRUSTED_CONTENT name="universeId">\s*"?([0-9a-f-]{36})"?/i.exec(
+        request.userPrompt,
+      );
+      return {
+        universeId: universeMatch?.[1] ?? "11111111-1111-4111-8111-111111111111",
+        name: "Tideglass Season One: The Silent Reef",
+        concept:
+          "Trace the unauthorized signal from submerged Tower Four before the fleet is trapped in the fog.",
+        theme: "Truth beneath silence",
+        tone: "Atmospheric suspense",
+        targetEpisodeCount: 3,
+        focusCharacterIds: [],
+        constraints: [],
+      };
+    }
+    case "director.story-director.v1": {
+      const lower = request.userPrompt.toLowerCase();
+      const nextEp =
+        lower.includes("next episode") ||
+        lower.includes("episode 2") ||
+        lower.includes("create episode");
+      return {
+        reply: nextEp
+          ? "Launching Episode 2 right now following your approved arc roadmap and active plot threads."
+          : "I'm tracking your Universe canon and Story Arc. Ask to spin up the next episode, spotlight a character, or adjust tone anytime.",
+        actionType: nextEp ? "create_next_episode" : "answer",
+        focusCharacterNamesOrIds: [],
+      };
+    }
     default:
       throw new Error(`Unsupported E2E promptId '${promptId}' for schema '${request.schemaName}'`);
   }
@@ -764,6 +1098,8 @@ async function main(): Promise<void> {
     repos,
     uow,
     redis,
+    chatModel,
+    checkpointer,
     executors: {
       universe: universeExecutor,
       arc: arcExecutor,

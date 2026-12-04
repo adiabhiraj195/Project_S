@@ -670,8 +670,7 @@ function StoryArcWorkspaceContent() {
                         </p>
                         <p className="text-sm text-slate-200">{j.arcTrajectory}</p>
                         <p className="rounded bg-emerald-950/40 px-2.5 py-1.5 text-emerald-300">
-                          <span className="font-semibold">End State:</span>{" "}
-                          {j.intendedEndingState}
+                          <span className="font-semibold">End State:</span> {j.intendedEndingState}
                         </p>
                       </div>
                     </div>

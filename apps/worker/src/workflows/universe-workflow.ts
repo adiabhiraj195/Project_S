@@ -557,9 +557,20 @@ export function buildUniverseCreationGraph(deps: UniverseWorkflowDeps) {
     if (!state.draftBible) {
       throw new ValidationError("Missing draftBible during approval.");
     }
-    const bible = state.draftBible;
+    let bible = state.draftBible;
 
     await deps.uow.runInTransaction(async (tx) => {
+      const currentRun = await tx.generationRuns.findById(state.runId);
+      const editedDraftBible =
+        currentRun?.result &&
+        typeof currentRun.result === "object" &&
+        "draftBible" in currentRun.result
+          ? universeBibleSchema.safeParse(currentRun.result.draftBible)
+          : null;
+      if (editedDraftBible?.success) {
+        bible = editedDraftBible.data;
+      }
+
       const current = await tx.universes.findById(state.universeId);
       if (!current || current.ownerId !== decision.userId) {
         throw new ValidationError("Universe ownership validation failed during approval.");

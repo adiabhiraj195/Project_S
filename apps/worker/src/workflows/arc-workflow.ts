@@ -968,8 +968,12 @@ export function buildStoryArcGraph(deps: ArcWorkflowDeps) {
       }
 
       const existingThreads = await tx.canonAndMemory.listPlotThreads(state.universeId, arc.id);
+      const parsedEditedPlan = storyArcPlanSchema.safeParse(arc.plan);
+      const effectivePlotThreads = parsedEditedPlan.success
+        ? parsedEditedPlan.data.unresolvedPlotThreads
+        : plan.unresolvedPlotThreads;
       const existingTitles = new Set(existingThreads.map((t) => t.title.toLowerCase()));
-      for (const pt of plan.unresolvedPlotThreads) {
+      for (const pt of effectivePlotThreads) {
         if (!existingTitles.has(pt.title.toLowerCase())) {
           await tx.canonAndMemory.createPlotThread({
             universeId: state.universeId,

@@ -1,5 +1,15 @@
 import type {
   ArcStatus,
+  ArtifactSource,
+  CreationAnalyticsEventName,
+  CreationArtifactStatus,
+  CreationArtifactType,
+  CreationMessageRole,
+  CreationMessageType,
+  CreationSessionMode,
+  CreationSessionStatus,
+  CreationStage,
+  CreativeBrief,
   AutoGenerationConfig,
   CharacterCurrentState,
   CharacterProfile,
@@ -778,6 +788,172 @@ export interface OutboxRepository {
   ): Promise<OutboxEventEntity>;
 }
 
+export interface CreationSessionEntity {
+  id: string;
+  userId: string;
+  universeId: string | null;
+  storyArcId: string | null;
+  episodeId: string | null;
+  mode: CreationSessionMode;
+  status: CreationSessionStatus;
+  stage: CreationStage;
+  title: string;
+  briefSummary: CreativeBrief;
+  activeArtifactId: string | null;
+  activeGenerationRunId: string | null;
+  version: number;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface CreationMessageEntity {
+  id: string;
+  sessionId: string;
+  role: CreationMessageRole;
+  messageType: CreationMessageType;
+  content: string;
+  structuredPayload: Record<string, unknown> | null;
+  clientMessageId: string | null;
+  createdAt: Date;
+}
+
+export interface CreationArtifactEntity {
+  id: string;
+  sessionId: string;
+  artifactType: CreationArtifactType;
+  status: CreationArtifactStatus;
+  revision: number;
+  source: ArtifactSource;
+  title: string;
+  content: Record<string, unknown>;
+  changeSummary: string | null;
+  linkedEntityType: string | null;
+  linkedEntityId: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface CreationAnalyticsEventEntity {
+  id: string;
+  sessionId: string;
+  userId: string;
+  eventName: CreationAnalyticsEventName;
+  stage: CreationStage;
+  artifactType: CreationArtifactType | null;
+  metadata: Record<string, unknown> | null;
+  createdAt: Date;
+}
+
+export interface CreationSessionRepository {
+  create(input: {
+    userId: string;
+    universeId?: string | null;
+    storyArcId?: string | null;
+    episodeId?: string | null;
+    mode?: CreationSessionMode;
+    status?: CreationSessionStatus;
+    stage?: CreationStage;
+    title: string;
+    briefSummary: CreativeBrief;
+    activeArtifactId?: string | null;
+    activeGenerationRunId?: string | null;
+  }): Promise<CreationSessionEntity>;
+  findById(sessionId: string): Promise<CreationSessionEntity | null>;
+  listByUser(
+    userId: string,
+    filters?: {
+      status?: CreationSessionStatus;
+      mode?: CreationSessionMode;
+      universeId?: string;
+      limit?: number;
+    },
+  ): Promise<CreationSessionEntity[]>;
+  listByGenerationRunId(runId: string): Promise<CreationSessionEntity[]>;
+  update(
+    sessionId: string,
+    data: Partial<{
+      universeId: string | null;
+      storyArcId: string | null;
+      episodeId: string | null;
+      mode: CreationSessionMode;
+      status: CreationSessionStatus;
+      stage: CreationStage;
+      title: string;
+      briefSummary: CreativeBrief;
+      activeArtifactId: string | null;
+      activeGenerationRunId: string | null;
+    }>,
+    expectedVersion?: number,
+  ): Promise<CreationSessionEntity>;
+}
+
+export interface CreationMessageRepository {
+  create(input: {
+    sessionId: string;
+    role: CreationMessageRole;
+    messageType: CreationMessageType;
+    content: string;
+    structuredPayload?: Record<string, unknown> | null;
+    clientMessageId?: string | null;
+  }): Promise<{ message: CreationMessageEntity; created: boolean }>;
+  findById(messageId: string): Promise<CreationMessageEntity | null>;
+  findByClientMessageId(
+    sessionId: string,
+    clientMessageId: string,
+  ): Promise<CreationMessageEntity | null>;
+  listBySession(
+    sessionId: string,
+    options?: {
+      limit?: number;
+      afterCreatedAt?: Date;
+      order?: "asc" | "desc";
+    },
+  ): Promise<CreationMessageEntity[]>;
+}
+
+export interface CreationArtifactRepository {
+  createRevision(input: {
+    sessionId: string;
+    artifactType: CreationArtifactType;
+    status: CreationArtifactStatus;
+    source: ArtifactSource;
+    title: string;
+    content: Record<string, unknown>;
+    changeSummary?: string | null;
+    linkedEntityType?: string | null;
+    linkedEntityId?: string | null;
+  }): Promise<CreationArtifactEntity>;
+  findById(artifactId: string): Promise<CreationArtifactEntity | null>;
+  findLatestByType(
+    sessionId: string,
+    artifactType: CreationArtifactType,
+  ): Promise<CreationArtifactEntity | null>;
+  listBySession(sessionId: string): Promise<CreationArtifactEntity[]>;
+  listLatestBySession(sessionId: string): Promise<CreationArtifactEntity[]>;
+  updateStatus(
+    artifactId: string,
+    status: CreationArtifactStatus,
+    changeSummary?: string | null,
+  ): Promise<CreationArtifactEntity>;
+  markPreviousSuperseded(
+    sessionId: string,
+    artifactType: CreationArtifactType,
+    exceptArtifactId: string,
+  ): Promise<void>;
+}
+
+export interface CreationAnalyticsRepository {
+  record(input: {
+    sessionId: string;
+    userId: string;
+    eventName: CreationAnalyticsEventName;
+    stage: CreationStage;
+    artifactType?: CreationArtifactType | null;
+    metadata?: Record<string, unknown> | null;
+  }): Promise<CreationAnalyticsEventEntity>;
+  listBySession(sessionId: string): Promise<CreationAnalyticsEventEntity[]>;
+}
+
 export interface RepositoryRegistry {
   users: UserRepository;
   sessions: SessionRepository;
@@ -793,6 +969,10 @@ export interface RepositoryRegistry {
   generationRuns: GenerationRunRepository;
   auditLogs: AuditLogRepository;
   outbox: OutboxRepository;
+  creationSessions: CreationSessionRepository;
+  creationMessages: CreationMessageRepository;
+  creationArtifacts: CreationArtifactRepository;
+  creationAnalytics: CreationAnalyticsRepository;
 }
 
 export interface UnitOfWork {

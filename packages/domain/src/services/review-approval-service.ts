@@ -72,9 +72,10 @@ function normalizeEnumValue<T extends string>(
   if (parsedNormalized.success) {
     return parsedNormalized.data;
   }
-  const aliased = aliases && Object.prototype.hasOwnProperty.call(aliases, normalized)
-    ? aliases[normalized]
-    : undefined;
+  const aliased =
+    aliases && Object.prototype.hasOwnProperty.call(aliases, normalized)
+      ? aliases[normalized]
+      : undefined;
   if (aliased !== undefined) {
     return aliased;
   }
@@ -147,7 +148,7 @@ export class ReviewApprovalService {
   constructor(
     private readonly repos: RepositoryRegistry,
     private readonly uow: UnitOfWork,
-  ) { }
+  ) {}
 
   async listEpisodeProposals(
     userId: string,
@@ -668,17 +669,17 @@ export class ReviewApprovalService {
           ? await tx.relationships.findById(relId)
           : isUuid(sourceId) && isUuid(targetId) && sourceId !== targetId
             ? await tx.relationships.findByPairAndScope({
-              universeId: episode.universeId,
-              ...normalizeRelationshipPair(
-                sourceId,
-                targetId,
-                Boolean(payloadData["isSymmetric"]),
-              ),
-              ...resolveRelationshipScopeKey(
-                proposal.scope === "ARC" && episode.storyArcId ? "ARC" : "UNIVERSE",
-                proposal.scope === "ARC" ? episode.storyArcId : null,
-              ),
-            })
+                universeId: episode.universeId,
+                ...normalizeRelationshipPair(
+                  sourceId,
+                  targetId,
+                  Boolean(payloadData["isSymmetric"]),
+                ),
+                ...resolveRelationshipScopeKey(
+                  proposal.scope === "ARC" && episode.storyArcId ? "ARC" : "UNIVERSE",
+                  proposal.scope === "ARC" ? episode.storyArcId : null,
+                ),
+              })
             : null;
 
         if (existingRel && existingRel.universeId === episode.universeId) {
@@ -686,12 +687,12 @@ export class ReviewApprovalService {
             ...existingRel.currentState,
             ...(typeof payloadData["trustLevel"] === "string"
               ? {
-                trustLevel: normalizeEnumValue(
-                  relationshipTrustLevelSchema,
-                  payloadData["trustLevel"],
-                  existingRel.currentState.trustLevel,
-                ),
-              }
+                  trustLevel: normalizeEnumValue(
+                    relationshipTrustLevelSchema,
+                    payloadData["trustLevel"],
+                    existingRel.currentState.trustLevel,
+                  ),
+                }
               : {}),
             ...(typeof payloadData["status"] === "string" ? { status: payloadData["status"] } : {}),
             ...(typeof payloadData["summary"] === "string"
@@ -750,14 +751,19 @@ export class ReviewApprovalService {
         await tx.canonAndMemory.createPlotThread({
           universeId: episode.universeId,
           storyArcId: storyArcIdForScope,
-          title: asString(payloadData["title"]).trim() || proposal.targetEntityLabel || "New Story Thread",
+          title:
+            asString(payloadData["title"]).trim() ||
+            proposal.targetEntityLabel ||
+            "New Story Thread",
           description: asString(payloadData["description"]).trim() || proposal.rationale,
           status: initialStatus,
           introducedByEpisodeId: episode.id,
           resolvedByEpisodeId: initialStatus === "resolved" ? episode.id : null,
           metadata: {
             sourceProposalId: proposal.id,
-            ...(rawStatus && rawStatus !== initialStatus ? { initialProposedStatus: rawStatus } : {}),
+            ...(rawStatus && rawStatus !== initialStatus
+              ? { initialProposedStatus: rawStatus }
+              : {}),
           },
         });
         break;

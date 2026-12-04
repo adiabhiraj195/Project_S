@@ -395,7 +395,12 @@ function EpisodeReviewContent() {
     { label: "Studio Dashboard", href: "/dashboard" },
     { label: "Universe", href: `/universes/${episode.universeId}` },
     ...(episode.storyArcId
-      ? [{ label: "Story Arc", href: `/universes/${episode.universeId}/arcs/${episode.storyArcId}` }]
+      ? [
+          {
+            label: "Story Arc",
+            href: `/universes/${episode.universeId}/arcs/${episode.storyArcId}`,
+          },
+        ]
       : []),
     { label: `${episode.title} · Review` },
   ];
@@ -472,8 +477,8 @@ function EpisodeReviewContent() {
           >
             <AlertTriangleIcon className="mt-0.5 h-4 w-4 shrink-0 text-rose-300" />
             <span>
-              Publish is blocked until {unresolvedBlockers.length} continuity blocker(s) are fixed in
-              the script or regenerated.
+              Publish is blocked until {unresolvedBlockers.length} continuity blocker(s) are fixed
+              in the script or regenerated.
             </span>
           </div>
         )}
@@ -757,9 +762,7 @@ function EpisodeReviewContent() {
                           className="rounded-xl border border-borderSubtle bg-canvas p-3.5"
                         >
                           <div className="flex items-baseline justify-between gap-2">
-                            <p className="text-xs text-slate-300">
-                              {DIMENSION_LABELS[key] ?? key}
-                            </p>
+                            <p className="text-xs text-slate-300">{DIMENSION_LABELS[key] ?? key}</p>
                             <p className="font-mono text-base font-semibold text-white">
                               {score.toFixed(1)}
                             </p>
@@ -1084,10 +1087,7 @@ function EpisodeReviewContent() {
               versions.map((ver) => {
                 const isOpen = expandedVersionId === ver.id;
                 return (
-                  <div
-                    key={ver.id}
-                    className="rounded-xl border border-borderSubtle bg-canvas p-4"
-                  >
+                  <div key={ver.id} className="rounded-xl border border-borderSubtle bg-canvas p-4">
                     <div className="flex flex-wrap items-center justify-between gap-3">
                       <div>
                         <div className="flex flex-wrap items-center gap-2">

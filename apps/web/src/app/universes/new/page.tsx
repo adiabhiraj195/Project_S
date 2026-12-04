@@ -100,10 +100,7 @@ export default function NewUniversePage() {
   return (
     <AppShell>
       <Breadcrumbs
-        items={[
-          { label: "Studio Dashboard", href: "/dashboard" },
-          { label: "New Universe" },
-        ]}
+        items={[{ label: "Studio Dashboard", href: "/dashboard" }, { label: "New Universe" }]}
       />
 
       <div className="mb-6 flex flex-wrap items-start justify-between gap-4 border-b border-borderSubtle pb-5">
@@ -318,7 +315,10 @@ export default function NewUniversePage() {
                   />
                 </div>
                 <div>
-                  <label htmlFor="u-exclusions" className="block text-sm font-medium text-slate-200">
+                  <label
+                    htmlFor="u-exclusions"
+                    className="block text-sm font-medium text-slate-200"
+                  >
                     Exclusions
                   </label>
                   <input

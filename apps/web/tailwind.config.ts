@@ -26,14 +26,7 @@ const config: Config = {
           "sans-serif",
         ],
         editorial: ["Newsreader", "Iowan Old Style", "Palatino Linotype", "Georgia", "serif"],
-        mono: [
-          "JetBrains Mono",
-          "SF Mono",
-          "ui-monospace",
-          "SFMono-Regular",
-          "Menlo",
-          "monospace",
-        ],
+        mono: ["JetBrains Mono", "SF Mono", "ui-monospace", "SFMono-Regular", "Menlo", "monospace"],
       },
       boxShadow: {
         card: "0 1px 2px rgba(0, 0, 0, 0.4), 0 8px 24px -12px rgba(0, 0, 0, 0.55)",

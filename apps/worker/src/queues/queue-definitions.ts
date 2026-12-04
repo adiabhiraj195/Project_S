@@ -20,6 +20,7 @@ export function createWorkerQueues(connection: Redis): Map<QueueName, Queue> {
     QUEUE_NAMES.MEMORY,
     QUEUE_NAMES.TTS,
     QUEUE_NAMES.OUTBOX,
+    QUEUE_NAMES.CREATION,
   ];
   return new Map(
     names.map((name) => [

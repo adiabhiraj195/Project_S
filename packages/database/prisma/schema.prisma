@@ -172,6 +172,94 @@ enum WorkflowType {
   episode
 }
 
+enum CreationSessionMode {
+  onboarding
+  story_director
+}
+
+enum CreationSessionStatus {
+  active
+  paused
+  completed
+  archived
+}
+
+enum CreationStage {
+  idea_capture
+  concept_review
+  concept_approval
+  universe_building
+  world_foundation_review
+  character_review
+  universe_review
+  universe_approval
+  arc_building
+  arc_review
+  arc_approval
+  episode_building
+  episode_review
+  episode_approval
+  completed
+  story_director
+}
+
+enum CreationMessageRole {
+  user
+  assistant
+  system
+}
+
+enum CreationMessageType {
+  text
+  status
+  review_prompt
+  question
+  error
+  summary
+}
+
+enum CreationArtifactType {
+  story_concept
+  world_foundation
+  character_collection
+  relationship_overview
+  universe_summary
+  story_arc
+  episode_roadmap
+  episode_draft
+}
+
+enum CreationArtifactStatus {
+  draft
+  in_review
+  revision_requested
+  approved
+  superseded
+}
+
+enum ArtifactSource {
+  ai
+  user
+  mixed
+}
+
+enum CreationAnalyticsEventName {
+  studio_session_started
+  idea_submitted
+  concept_approved
+  universe_workflow_started
+  universe_approved
+  arc_workflow_started
+  arc_approved
+  episode_1_workflow_started
+  episode_1_approved
+  revision_requested
+  direct_edit_saved
+  session_paused
+  session_resumed
+  workflow_failed
+}
+
 enum GenerationRunStatus {
   queued
   running
@@ -203,6 +291,8 @@ model User {
   generationRuns GenerationRun[]
   auditLogs      AuditLog[]
   playbackItems  PlaybackProgress[]
+  creationSessions        CreationSession[]
+  creationAnalyticsEvents CreationAnalyticsEvent[]
 
   @@map("users")
 }
@@ -262,8 +352,9 @@ model Universe {
   knowledge       CharacterKnowledge[]
   plotThreads     PlotThread[]
   memoryRecords   MemoryRecord[]
-  generationRuns  GenerationRun[]
-  auditLogs       AuditLog[]
+  generationRuns   GenerationRun[]
+  auditLogs        AuditLog[]
+  creationSessions CreationSession[]
 
   @@unique([ownerId, slug])
   @@index([ownerId, status, createdAt])
@@ -414,7 +505,8 @@ model StoryArc {
   canonicalEvents CanonicalEvent[]
   plotThreads     PlotThread[]
   memoryRecords   MemoryRecord[]
-  generationRuns  GenerationRun[]
+  generationRuns   GenerationRun[]
+  creationSessions CreationSession[]
 
   @@index([universeId, status, createdAt])
   @@map("story_arcs")
@@ -509,6 +601,7 @@ model Episode {
   playbackProgress     PlaybackProgress[]
   introducedThreads    PlotThread[]           @relation("ThreadIntroducedBy")
   resolvedThreads      PlotThread[]           @relation("ThreadResolvedBy")
+  creationSessions     CreationSession[]
 
   @@index([universeId, status, createdAt])
   @@index([storyArcId, roadmapItemId])
@@ -731,8 +824,9 @@ model GenerationRun {
   universe        Universe               @relation(fields: [universeId], references: [id], onDelete: Cascade)
   storyArc        StoryArc?              @relation(fields: [storyArcId], references: [id], onDelete: SetNull)
   episode         Episode?               @relation(fields: [episodeId], references: [id], onDelete: SetNull)
-  episodeVersions EpisodeVersion[]
-  proposedChanges ProposedMemoryChange[]
+  episodeVersions  EpisodeVersion[]
+  proposedChanges  ProposedMemoryChange[]
+  creationSessions CreationSession[]
 
   @@index([userId, status, createdAt])
   @@index([universeId, workflowType, status])
@@ -795,4 +889,94 @@ model PlaybackProgress {
   @@unique([userId, episodeId, episodeVersionId])
   @@index([userId, episodeId])
   @@map("playback_progress")
+}
+
+model CreationSession {
+  id                    String                @id @default(uuid()) @db.Uuid
+  userId                String                @db.Uuid
+  universeId            String?               @db.Uuid
+  storyArcId            String?               @db.Uuid
+  episodeId             String?               @db.Uuid
+  mode                  CreationSessionMode   @default(onboarding)
+  status                CreationSessionStatus @default(active)
+  stage                 CreationStage         @default(idea_capture)
+  title                 String
+  briefSummary          Json                  @default("{}")
+  activeArtifactId      String?               @db.Uuid
+  activeGenerationRunId String?               @db.Uuid
+  version               Int                   @default(1)
+  createdAt             DateTime              @default(now())
+  updatedAt             DateTime              @updatedAt
+
+  user                User                     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  universe            Universe?                @relation(fields: [universeId], references: [id], onDelete: SetNull)
+  storyArc            StoryArc?                @relation(fields: [storyArcId], references: [id], onDelete: SetNull)
+  episode             Episode?                 @relation(fields: [episodeId], references: [id], onDelete: SetNull)
+  activeGenerationRun GenerationRun?           @relation(fields: [activeGenerationRunId], references: [id], onDelete: SetNull)
+  messages            CreationMessage[]
+  artifacts           CreationArtifact[]
+  analyticsEvents     CreationAnalyticsEvent[]
+
+  @@index([userId, status, updatedAt])
+  @@index([universeId, mode, updatedAt])
+  @@index([activeGenerationRunId])
+  @@map("creation_sessions")
+}
+
+model CreationMessage {
+  id                String              @id @default(uuid()) @db.Uuid
+  sessionId         String              @db.Uuid
+  role              CreationMessageRole
+  messageType       CreationMessageType @default(text)
+  content           String              @db.Text
+  structuredPayload Json?
+  clientMessageId   String?
+  createdAt         DateTime            @default(now())
+
+  session CreationSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@unique([sessionId, clientMessageId])
+  @@index([sessionId, createdAt])
+  @@map("creation_messages")
+}
+
+model CreationArtifact {
+  id               String                 @id @default(uuid()) @db.Uuid
+  sessionId        String                 @db.Uuid
+  artifactType     CreationArtifactType
+  status           CreationArtifactStatus @default(draft)
+  revision         Int                    @default(1)
+  source           ArtifactSource         @default(ai)
+  title            String
+  content          Json
+  changeSummary    String?                @db.Text
+  linkedEntityType String?
+  linkedEntityId   String?                @db.Uuid
+  createdAt        DateTime               @default(now())
+  updatedAt        DateTime               @updatedAt
+
+  session CreationSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@unique([sessionId, artifactType, revision])
+  @@index([sessionId, artifactType, status])
+  @@index([sessionId, createdAt])
+  @@map("creation_artifacts")
+}
+
+model CreationAnalyticsEvent {
+  id           String                     @id @default(uuid()) @db.Uuid
+  sessionId    String                     @db.Uuid
+  userId       String                     @db.Uuid
+  eventName    CreationAnalyticsEventName
+  stage        CreationStage
+  artifactType CreationArtifactType?
+  metadata     Json?
+  createdAt    DateTime                   @default(now())
+
+  session CreationSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  user    User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([sessionId, createdAt])
+  @@index([userId, eventName, createdAt])
+  @@map("creation_analytics_events")
 }

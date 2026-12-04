@@ -1,5 +1,7 @@
 import type {
+  ApproveCreationArtifactRequest,
   CreateCharacterRequest,
+  CreateCreationSessionRequest,
   CreateEpisodeRequest,
   CreateLocationRequest,
   CreateRelationshipRequest,
@@ -9,9 +11,12 @@ import type {
   GenerateEpisodeBody,
   GenerateStoryArcRequest,
   LoginRequest,
+  PatchCreationArtifactRequest,
   RegisterRequest,
   ReorderRoadmapRequest,
   ReviewActionRequest,
+  ReviseCreationArtifactRequest,
+  SendCreationMessageRequest,
   UniverseCreationInput,
   UpdateCharacterRequest,
   UpdateEpisodeDraftRequest,
@@ -29,6 +34,11 @@ import type {
   AuthResponseDto,
   CharacterDto,
   CharacterRelationshipDto,
+  CreationArtifactDto,
+  CreationMessageDto,
+  CreationProgressEvent,
+  CreationSessionDetail,
+  CreationSessionDto,
   EpisodeDto,
   EpisodeRoadmapItemDto,
   EpisodeSummaryDto,
@@ -42,6 +52,7 @@ import type {
   PlotThreadDto,
   ProposedMemoryChangeDto,
   PublishEpisodeResultDto,
+  SendCreationMessageResponse,
   StoryArcDto,
   StoryArcVersionDto,
   TtsAudioStatusDto,
@@ -689,6 +700,167 @@ export class StoryEngineApiClient {
 
   streamRunEventsUrl(runId: string): string {
     return `${this.getApiBaseUrl()}/api/v1/generation-runs/${runId}/events`;
+  }
+
+  // Story Creation Studio Sessions
+  async listCreationSessions(params?: {
+    status?: string;
+    mode?: string;
+    universeId?: string;
+    limit?: number;
+  }): Promise<CreationSessionDto[]> {
+    const query = new URLSearchParams();
+    if (params?.status) query.set("status", params.status);
+    if (params?.mode) query.set("mode", params.mode);
+    if (params?.universeId) query.set("universeId", params.universeId);
+    if (params?.limit) query.set("limit", String(params.limit));
+    const qs = query.toString();
+    const res = await this.request<CreationSessionDto[]>(`/creation-sessions${qs ? `?${qs}` : ""}`);
+    return res.data;
+  }
+
+  async createCreationSession(input: CreateCreationSessionRequest): Promise<{
+    session: CreationSessionDto;
+    initialMessage: CreationMessageDto;
+    jobEnqueued: boolean;
+  }> {
+    const res = await this.request<{
+      session: CreationSessionDto;
+      initialMessage: CreationMessageDto;
+      jobEnqueued: boolean;
+    }>("/creation-sessions", {
+      method: "POST",
+      body: input,
+    });
+    return res.data;
+  }
+
+  async getCreationSession(sessionId: string): Promise<CreationSessionDetail> {
+    const res = await this.request<CreationSessionDetail>(`/creation-sessions/${sessionId}`);
+    return res.data;
+  }
+
+  async sendCreationMessage(
+    sessionId: string,
+    input: SendCreationMessageRequest,
+  ): Promise<SendCreationMessageResponse> {
+    const res = await this.request<SendCreationMessageResponse>(
+      `/creation-sessions/${sessionId}/messages`,
+      {
+        method: "POST",
+        body: input,
+      },
+    );
+    return res.data;
+  }
+
+  async listCreationMessages(sessionId: string): Promise<CreationMessageDto[]> {
+    const res = await this.request<CreationMessageDto[]>(
+      `/creation-sessions/${sessionId}/messages`,
+    );
+    return res.data;
+  }
+
+  async listCreationArtifacts(sessionId: string): Promise<CreationArtifactDto[]> {
+    const res = await this.request<CreationArtifactDto[]>(
+      `/creation-sessions/${sessionId}/artifacts`,
+    );
+    return res.data;
+  }
+
+  async patchCreationArtifact(
+    sessionId: string,
+    artifactId: string,
+    input: PatchCreationArtifactRequest,
+  ): Promise<{
+    session: CreationSessionDto;
+    artifact: CreationArtifactDto;
+    updatedArtifacts: CreationArtifactDto[];
+  }> {
+    const res = await this.request<{
+      session: CreationSessionDto;
+      artifact: CreationArtifactDto;
+      updatedArtifacts: CreationArtifactDto[];
+    }>(`/creation-sessions/${sessionId}/artifacts/${artifactId}`, {
+      method: "PATCH",
+      body: input,
+    });
+    return res.data;
+  }
+
+  async approveCreationArtifact(
+    sessionId: string,
+    artifactId: string,
+    input: ApproveCreationArtifactRequest,
+  ): Promise<{
+    session: CreationSessionDto;
+    artifact: CreationArtifactDto | null;
+    nextStage: string;
+    generationRunId: string | null;
+    approvalKind: string;
+  }> {
+    const res = await this.request<{
+      session: CreationSessionDto;
+      artifact: CreationArtifactDto | null;
+      nextStage: string;
+      generationRunId: string | null;
+      approvalKind: string;
+    }>(`/creation-sessions/${sessionId}/artifacts/${artifactId}/approve`, {
+      method: "POST",
+      body: input,
+    });
+    return res.data;
+  }
+
+  async reviseCreationArtifact(
+    sessionId: string,
+    artifactId: string,
+    input: ReviseCreationArtifactRequest,
+  ): Promise<
+    | SendCreationMessageResponse
+    | { session: CreationSessionDto; artifact: CreationArtifactDto | null; jobEnqueued: boolean }
+  > {
+    const res = await this.request<
+      | SendCreationMessageResponse
+      | { session: CreationSessionDto; artifact: CreationArtifactDto | null; jobEnqueued: boolean }
+    >(`/creation-sessions/${sessionId}/artifacts/${artifactId}/revise`, {
+      method: "POST",
+      body: input,
+    });
+    return res.data;
+  }
+
+  async pauseCreationSession(sessionId: string): Promise<{
+    session: CreationSessionDto;
+    message: CreationMessageDto;
+  }> {
+    const res = await this.request<{ session: CreationSessionDto; message: CreationMessageDto }>(
+      `/creation-sessions/${sessionId}/pause`,
+      { method: "POST", body: {} },
+    );
+    return res.data;
+  }
+
+  async resumeCreationSession(sessionId: string): Promise<{
+    session: CreationSessionDto;
+    message: CreationMessageDto;
+  }> {
+    const res = await this.request<{ session: CreationSessionDto; message: CreationMessageDto }>(
+      `/creation-sessions/${sessionId}/resume`,
+      { method: "POST", body: {} },
+    );
+    return res.data;
+  }
+
+  async getCreationProgress(sessionId: string): Promise<CreationProgressEvent> {
+    const res = await this.request<CreationProgressEvent>(
+      `/creation-sessions/${sessionId}/progress`,
+    );
+    return res.data;
+  }
+
+  streamCreationEventsUrl(sessionId: string): string {
+    return `${this.getApiBaseUrl()}/api/v1/creation-sessions/${sessionId}/events`;
   }
 }
 

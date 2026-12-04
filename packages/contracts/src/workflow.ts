@@ -38,6 +38,7 @@ export const queueNameSchema = z.enum([
   "memory-indexing",
   "tts-generation",
   "outbox-processing",
+  "creation-orchestration",
 ]);
 export type QueueName = z.infer<typeof queueNameSchema>;
 

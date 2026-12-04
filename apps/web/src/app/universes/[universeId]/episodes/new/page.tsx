@@ -337,9 +337,7 @@ function NewEpisodeContent() {
                     checked={episodeType === "arc_dependent"}
                     onChange={() => setEpisodeType("arc_dependent")}
                   />
-                  <span>
-                    Arc-Dependent Episode {arcs.length === 0 ? "(No approved arcs)" : ""}
-                  </span>
+                  <span>Arc-Dependent Episode {arcs.length === 0 ? "(No approved arcs)" : ""}</span>
                 </label>
               </div>
             </fieldset>

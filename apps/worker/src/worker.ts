@@ -7,6 +7,7 @@ import {
   createChatModelProviderFromEnv,
   createEmbeddingProviderFromEnv,
   flushLangSmithTraces,
+  type ChatModelProvider,
   type EmbeddingProvider,
 } from "@story-engine/ai";
 import {
@@ -48,6 +49,10 @@ import {
   createWorkerQueues,
 } from "./queues/queue-definitions.js";
 import { ArcWorkflowExecutor } from "./workflows/arc-workflow.js";
+import {
+  createCreationOrchestrationProcessor,
+  CreativeDirectorOrchestrator,
+} from "./workflows/creative-director.js";
 import { EpisodeWorkflowExecutor } from "./workflows/episode-workflow.js";
 import { UniverseWorkflowExecutor } from "./workflows/universe-workflow.js";
 
@@ -61,6 +66,8 @@ export interface WorkerRuntimeDeps {
   uow?: UnitOfWork;
   redis?: Redis;
   executors?: WorkflowExecutorRegistry;
+  chatModel?: ChatModelProvider;
+  checkpointer?: PostgresSaver;
   memoryIndexer?: MemoryIndexerService;
   autoEpisodeHandler?: AutoEpisodeCheckHandler;
 }
@@ -79,10 +86,33 @@ export async function startWorkerRuntime(deps: WorkerRuntimeDeps): Promise<Worke
   if (deps.redis && deps.repos) {
     queues = createWorkerQueues(deps.redis);
     const connection = asBullConnection(deps.redis);
+    const creationOrchestrator =
+      deps.chatModel && deps.checkpointer && deps.uow
+        ? new CreativeDirectorOrchestrator({
+            chatModel: deps.chatModel,
+            repos: deps.repos,
+            uow: deps.uow,
+            checkpointer: deps.checkpointer,
+            queues: {
+              universe: queues.get(QUEUE_NAMES.UNIVERSE),
+              arc: queues.get(QUEUE_NAMES.ARC),
+              episode: queues.get(QUEUE_NAMES.EPISODE),
+              creation: queues.get(QUEUE_NAMES.CREATION),
+            },
+            logger: deps.logger,
+          })
+        : null;
+
     const generationProcessor = createGenerationJobProcessor({
       repos: deps.repos,
       executors: deps.executors ?? {},
       logger: deps.logger,
+      ...(creationOrchestrator
+        ? {
+            onRunLifecycleEvent: (evt) =>
+              creationOrchestrator.getObserver().onRunLifecycleEvent(evt),
+          }
+        : {}),
     });
 
     const outboxService = new OutboxService(deps.repos.outbox);
@@ -134,6 +164,22 @@ export async function startWorkerRuntime(deps: WorkerRuntimeDeps): Promise<Worke
         concurrency: deps.env.WORKER_CONCURRENCY_OUTBOX,
         settings: WORKER_BACKOFF_SETTINGS,
       }),
+      ...(creationOrchestrator
+        ? [
+            new Worker(
+              QUEUE_NAMES.CREATION,
+              createCreationOrchestrationProcessor({
+                orchestrator: creationOrchestrator,
+                logger: deps.logger,
+              }),
+              {
+                connection,
+                concurrency: 2,
+                settings: WORKER_BACKOFF_SETTINGS,
+              },
+            ),
+          ]
+        : []),
     );
 
     const outboxQueue = queues.get(QUEUE_NAMES.OUTBOX);
@@ -232,9 +278,10 @@ async function main(): Promise<void> {
 
   const memoryService = new StoryMemoryService(repos, embeddingProvider);
 
+  let chatModel: ChatModelProvider | undefined;
   let executors: WorkflowExecutorRegistry = {};
   try {
-    const chatModel = createChatModelProviderFromEnv(env);
+    chatModel = createChatModelProviderFromEnv(env);
     executors = {
       universe: new UniverseWorkflowExecutor({
         chatModel,
@@ -304,6 +351,8 @@ async function main(): Promise<void> {
     uow,
     redis,
     executors,
+    ...(chatModel ? { chatModel } : {}),
+    checkpointer,
     memoryIndexer: {
       indexSource: async (params) => {
         await memoryService.indexSource(params);

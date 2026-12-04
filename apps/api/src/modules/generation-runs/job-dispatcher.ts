@@ -1,7 +1,17 @@
 import { Queue, type ConnectionOptions } from "bullmq";
 import type { Redis } from "ioredis";
-import type { GenerationJobPayload, QueueName, WorkflowType } from "@story-engine/contracts";
-import { buildGenerationJobId, QUEUE_NAMES, queueNameForWorkflow } from "@story-engine/shared";
+import type {
+  CreationOrchestrationJobPayload,
+  GenerationJobPayload,
+  QueueName,
+  WorkflowType,
+} from "@story-engine/contracts";
+import {
+  buildCreationJobId,
+  buildGenerationJobId,
+  QUEUE_NAMES,
+  queueNameForWorkflow,
+} from "@story-engine/shared";
 
 export interface SafeJobStatus {
   jobId: string;
@@ -15,6 +25,9 @@ export interface JobDispatcher {
   enqueueGenerationJob(
     payload: GenerationJobPayload,
     options?: { jobName?: "start" | "resume"; resumeData?: Record<string, unknown> },
+  ): Promise<{ jobId: string; queue: QueueName }>;
+  enqueueCreationJob?(
+    payload: CreationOrchestrationJobPayload,
   ): Promise<{ jobId: string; queue: QueueName }>;
   enqueueOutboxTrigger(): Promise<void>;
   getSafeJobStatus(queue: QueueName, jobId: string): Promise<SafeJobStatus | null>;
@@ -31,6 +44,7 @@ export class BullMqJobDispatcher implements JobDispatcher {
       QUEUE_NAMES.EPISODE,
       QUEUE_NAMES.MEMORY,
       QUEUE_NAMES.OUTBOX,
+      QUEUE_NAMES.CREATION,
     ];
     this.queues = new Map(
       queueNames.map((name) => [
@@ -75,6 +89,19 @@ export class BullMqJobDispatcher implements JobDispatcher {
     return {
       jobId: job.id ?? jobId,
       queue: queueName,
+    };
+  }
+
+  async enqueueCreationJob(
+    payload: CreationOrchestrationJobPayload,
+  ): Promise<{ jobId: string; queue: QueueName }> {
+    const queue = this.getQueue(QUEUE_NAMES.CREATION);
+    const keyPart = (payload.messageId ?? payload.idempotencyKey).replace(/[^a-zA-Z0-9_-]/g, "-");
+    const jobId = buildCreationJobId(payload.sessionId, keyPart);
+    const job = await queue.add(payload.action, payload, { jobId });
+    return {
+      jobId: job.id ?? jobId,
+      queue: QUEUE_NAMES.CREATION,
     };
   }
 

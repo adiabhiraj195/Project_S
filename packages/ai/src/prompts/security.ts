@@ -6,7 +6,12 @@ export const UNTRUSTED_CONTENT_SECURITY_DIRECTIVE = [
 
 export function delimitUntrustedContent(label: string, content: unknown): string {
   const safeLabel = label.replace(/[^a-zA-Z0-9._:-]/g, "_");
-  const serialized = typeof content === "string" ? content : JSON.stringify(content, null, 2);
+  const serialized =
+    content === undefined || typeof content === "function" || typeof content === "symbol"
+      ? "null"
+      : typeof content === "string"
+        ? content
+        : JSON.stringify(content, null, 2);
   const sanitizedBody = serialized
     .replace(/<\/untrusted_context>/gi, "</untrusted_context_escaped>")
     .replace(/<untrusted_context/gi, "<untrusted_context_escaped");
