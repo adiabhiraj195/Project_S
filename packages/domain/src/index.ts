@@ -1,5 +1,6 @@
 export * from "./repositories.js";
 export * from "./rules/word-count.js";
+export * from "./rules/episode-formats.js";
 export * from "./rules/episode-renderer.js";
 export * from "./rules/universe-rules.js";
 export * from "./rules/roadmap-rules.js";

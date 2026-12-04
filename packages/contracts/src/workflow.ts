@@ -7,6 +7,8 @@ import {
 } from "./common.js";
 import {
   episodeGenerationRequestBaseSchema,
+  formatValidationReportSchema,
+  narrativeConfigSchema,
   outputFormatSchema,
   renderedEpisodeSchema,
   structuredEpisodeSchema,
@@ -47,6 +49,8 @@ export const generationJobPayloadSchema = z.object({
   userId: uuidSchema,
   workflowType: workflowTypeSchema,
   idempotencyKey: nonEmptyStringSchema.max(256),
+  outputFormat: outputFormatSchema.optional(),
+  narrativeConfig: narrativeConfigSchema.optional(),
 });
 export type GenerationJobPayload = z.infer<typeof generationJobPayloadSchema>;
 
@@ -113,6 +117,13 @@ export const sceneOutlineItemSchema = z.object({
   charactersPresent: z.array(stableIdSchema).default([]),
   purpose: nonEmptyStringSchema.max(1000),
   keyActions: z.array(nonEmptyStringSchema.max(500)).min(1),
+  storyEvents: z.array(nonEmptyStringSchema.max(500)).default([]),
+  dialogueIntent: z.array(nonEmptyStringSchema.max(500)).default([]),
+  emotionalProgression: z.string().trim().max(400).optional(),
+  revelations: z.array(nonEmptyStringSchema.max(500)).default([]),
+  continuityReferences: z.array(nonEmptyStringSchema.max(500)).default([]),
+  transition: z.string().trim().max(300).optional(),
+  narrativeOutcome: z.string().trim().max(500).optional(),
   soundDesignHints: z.array(nonEmptyStringSchema.max(300)).default([]),
   estimatedWords: z.number().int().positive(),
 });
@@ -156,6 +167,8 @@ export const episodeWorkflowStateSchema = z.object({
   runId: uuidSchema,
   userId: uuidSchema,
   episodeId: uuidSchema,
+  outputFormat: outputFormatSchema.default("audio_drama"),
+  narrativeConfig: narrativeConfigSchema.optional(),
   request: episodeGenerationRequestBaseSchema,
   targetWordCount: z.number().int().positive(),
   minimumWords: z.number().int().positive(),
@@ -166,6 +179,7 @@ export const episodeWorkflowStateSchema = z.object({
   sceneOutline: sceneOutlineSchema.optional(),
   structuredEpisode: structuredEpisodeSchema.optional(),
   renderedEpisode: renderedEpisodeSchema.optional(),
+  formatValidationReport: formatValidationReportSchema.optional(),
   qualityEvaluation: qualityEvaluationSchema.optional(),
   continuityReport: continuityReportSchema.optional(),
   proposedMemoryChanges: z.array(proposedMemoryChangeSchema).default([]),
@@ -184,5 +198,6 @@ export const reviewActionRequestSchema = z.object({
   comment: z.string().trim().max(2000).optional(),
   regeneratePrompt: z.string().trim().max(3000).optional(),
   regenerateFormat: outputFormatSchema.optional(),
+  regenerateOutputFormat: outputFormatSchema.optional(),
 });
 export type ReviewActionRequest = z.infer<typeof reviewActionRequestSchema>;

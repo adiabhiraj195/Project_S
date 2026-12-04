@@ -1,4 +1,4 @@
-import type { ContinuityReport } from "@story-engine/contracts";
+import type { ContinuityReport, OutputFormat } from "@story-engine/contracts";
 import type {
   EpisodeEntity,
   EpisodeRepository,
@@ -28,6 +28,7 @@ function mapEpisode(row: Episode): EpisodeEntity {
     durationMinutes: row.durationMinutes,
     narrationWordsPerMinute: row.narrationWordsPerMinute,
     format: row.format,
+    outputFormat: row.format,
     status: row.status,
     currentDraftVersion: row.currentDraftVersion,
     publishedVersionId: row.publishedVersionId,
@@ -36,12 +37,16 @@ function mapEpisode(row: Episode): EpisodeEntity {
   };
 }
 
-function mapEpisodeVersion(row: EpisodeVersion, fallbackTitle: string): EpisodeVersionEntity {
+function mapEpisodeVersion(
+  row: EpisodeVersion,
+  fallbackTitle: string,
+  fallbackFormat: OutputFormat = "audio_drama",
+): EpisodeVersionEntity {
   return {
     id: row.id,
     episodeId: row.episodeId,
     version: row.version,
-    structuredContent: parseStructuredEpisode(row.structuredContent, fallbackTitle, "audio_drama"),
+    structuredContent: parseStructuredEpisode(row.structuredContent, fallbackTitle, fallbackFormat),
     renderedContent: row.renderedContent,
     wordCount: row.wordCount,
     narrationWordCount: row.narrationWordCount,
@@ -194,12 +199,19 @@ export class PrismaEpisodeRepository implements EpisodeRepository {
         changeSummary: input.changeSummary,
       },
     });
-    return mapEpisodeVersion(row, input.structuredContent.episodeTitle);
+    return mapEpisodeVersion(
+      row,
+      input.structuredContent.episodeTitle,
+      input.structuredContent.outputFormat ?? input.structuredContent.format,
+    );
   }
 
   async findVersionById(versionId: string): Promise<EpisodeVersionEntity | null> {
-    const row = await this.db.episodeVersion.findUnique({ where: { id: versionId } });
-    return row ? mapEpisodeVersion(row, "Episode") : null;
+    const row = await this.db.episodeVersion.findUnique({
+      where: { id: versionId },
+      include: { episode: { select: { title: true, format: true } } },
+    });
+    return row ? mapEpisodeVersion(row, row.episode.title, row.episode.format) : null;
   }
 
   async findVersionByNumber(
@@ -208,16 +220,18 @@ export class PrismaEpisodeRepository implements EpisodeRepository {
   ): Promise<EpisodeVersionEntity | null> {
     const row = await this.db.episodeVersion.findUnique({
       where: { episodeId_version: { episodeId, version } },
+      include: { episode: { select: { title: true, format: true } } },
     });
-    return row ? mapEpisodeVersion(row, "Episode") : null;
+    return row ? mapEpisodeVersion(row, row.episode.title, row.episode.format) : null;
   }
 
   async listVersions(episodeId: string): Promise<EpisodeVersionEntity[]> {
     const rows = await this.db.episodeVersion.findMany({
       where: { episodeId },
       orderBy: { version: "desc" },
+      include: { episode: { select: { title: true, format: true } } },
     });
-    return rows.map((row) => mapEpisodeVersion(row, "Episode"));
+    return rows.map((row) => mapEpisodeVersion(row, row.episode.title, row.episode.format));
   }
 
   async markVersionPublished(
@@ -232,8 +246,9 @@ export class PrismaEpisodeRepository implements EpisodeRepository {
           ? { continuityReport: toInputJson(continuityReport ?? {}) }
           : {}),
       },
+      include: { episode: { select: { title: true, format: true } } },
     });
-    return mapEpisodeVersion(row, "Episode");
+    return mapEpisodeVersion(row, row.episode.title, row.episode.format);
   }
 
   async getPlaybackProgress(

@@ -196,6 +196,7 @@ export class AutoEpisodeScheduler implements AutoEpisodeCheckHandler {
             durationMinutes,
             narrationWordsPerMinute: 145,
             format,
+            outputFormat: format,
             prompt: `${nextItem.premise} Objective: ${nextItem.objective}.${setupText}`,
             focusCharacterIds: nextItem.focusCharacterIds,
             endingPreference: nextItem.endingType,
@@ -258,6 +259,7 @@ export class AutoEpisodeScheduler implements AutoEpisodeCheckHandler {
           userId: universe.ownerId,
           workflowType: "episode",
           idempotencyKey,
+          outputFormat: scheduled.run.input["outputFormat"] ?? scheduled.run.input["format"],
         },
         { jobId },
       );

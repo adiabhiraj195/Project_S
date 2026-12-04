@@ -1,4 +1,4 @@
-import { getPromptTemplate, type TokenUsage } from "@story-engine/ai";
+import { getEpisodeFormatDefinition, getPromptTemplate, type TokenUsage } from "@story-engine/ai";
 import {
   continuityReportSchema,
   qualityEvaluationSchema,
@@ -6,7 +6,10 @@ import {
   type ContinuityReport,
   type EpisodeGenerationRequest,
   type EpisodePlan,
+  type EvaluationFinding,
   type EvidenceReference,
+  type FormatValidationReport,
+  type OutputFormat,
   type QualityEvaluation,
   type RenderedEpisode,
   type RetrievedMemoryItem,
@@ -14,7 +17,7 @@ import {
   type StructuredScene,
   type WordCountAssessment,
 } from "@story-engine/contracts";
-import { assessWordCountTolerance } from "@story-engine/domain";
+import { assessFormatWordCountTolerance, validateEpisodeForFormat } from "@story-engine/domain";
 import { addTokenUsage, type EpisodeCanonicalContext, type EpisodeStageDeps } from "./types.js";
 
 const FLASHBACK_OR_RECORDING_PATTERN =
@@ -232,6 +235,38 @@ export function runDeterministicContinuityChecks(params: {
     }
   }
 
+  // Also check rendered output for any excluded content terms not already flagged inside beats
+  const alreadyFlaggedExclusions = new Set(
+    findings
+      .filter((f) => f.category === "content_boundary_violation")
+      .map((f) => f.message.toLowerCase()),
+  );
+  for (const exclusion of params.context.universe.contentBoundaries.exclusions) {
+    const trimmed = exclusion.trim();
+    if (trimmed.length < 3) continue;
+    const alreadyCaught = [...alreadyFlaggedExclusions].some((m) =>
+      m.includes(`"${trimmed.toLowerCase()}"`),
+    );
+    if (alreadyCaught) continue;
+    const pattern = new RegExp(`\\b${escapeRegex(trimmed)}\\b`, "i");
+    if (pattern.test(params.renderedEpisode.text)) {
+      findings.push({
+        id: nextId("det"),
+        checkType: "deterministic",
+        category: "content_boundary_violation",
+        severity: "blocker",
+        message: `Rendered episode contains excluded content term "${trimmed}" defined in universe contentBoundaries.`,
+        evidence: [
+          {
+            sceneId: firstSceneId(params.structuredEpisode),
+            quote: params.renderedEpisode.text.slice(0, 140),
+          },
+        ],
+        acknowledgedAsIntentional: false,
+      });
+    }
+  }
+
   // 4. Hard/impossible world rule violation hints via rule title or explicit "no <X>" constraints when directly contradicted
   // Note: Deep semantic world-rule verification runs in checkContinuityStep via LLM with all canonical rules supplied.
   if (!params.wordCountAssessment.withinTolerance) {
@@ -245,7 +280,7 @@ export function runDeterministicContinuityChecks(params: {
       checkType: "deterministic",
       category: "word_count_deviation",
       severity: deviationRatio > 0.3 ? "blocker" : "warning",
-      message: `Spoken narration word count (${params.wordCountAssessment.actualWords}) is outside ±10% tolerance (${params.wordCountAssessment.minimumWords}–${params.wordCountAssessment.maximumWords} words for ${params.request.durationMinutes} min at ${params.request.narrationWordsPerMinute} WPM).`,
+      message: `Word count (${params.wordCountAssessment.actualWords}) is outside allowed range (${params.wordCountAssessment.minimumWords}–${params.wordCountAssessment.maximumWords} words for ${params.request.durationMinutes} min at ${params.request.narrationWordsPerMinute} WPM, format '${params.request.outputFormat}').`,
       evidence: [
         {
           sceneId: firstSceneId(params.structuredEpisode),
@@ -266,13 +301,21 @@ export async function evaluateStoryStep(params: {
   plan: EpisodePlan;
   structuredEpisode: StructuredEpisode;
   renderedEpisode: RenderedEpisode;
+  formatValidationReport?: FormatValidationReport;
 }): Promise<{
   evaluation: QualityEvaluation;
   wordCountAssessment: WordCountAssessment;
+  formatValidationReport: FormatValidationReport;
   usage: TokenUsage;
 }> {
-  const wordCountAssessment = assessWordCountTolerance(
-    params.renderedEpisode.narrationWordCount,
+  const format = params.request.outputFormat;
+  const formatDef = getEpisodeFormatDefinition(format);
+  const formatValidationReport =
+    params.formatValidationReport ?? validateEpisodeForFormat(params.structuredEpisode, format);
+
+  const wordCountAssessment = assessFormatWordCountTolerance(
+    params.structuredEpisode,
+    format,
     params.request.durationMinutes,
     params.request.narrationWordsPerMinute,
   );
@@ -280,16 +323,22 @@ export async function evaluateStoryStep(params: {
   const tmpl = getPromptTemplate("episode.story-evaluator.v1");
   const res = await params.deps.chatModel.generateStructured({
     promptId: tmpl.id,
-    promptVersion: tmpl.version,
+    promptVersion: `${tmpl.version}:${format}`,
     systemPrompt: tmpl.systemPrompt,
     userPrompt: tmpl.buildUserPrompt({
       request: {
-        format: params.request.format,
+        format,
+        outputFormat: format,
+        formatDisplayName: formatDef.displayName,
         durationMinutes: params.request.durationMinutes,
         narrationWordsPerMinute: params.request.narrationWordsPerMinute,
         prompt: params.request.prompt,
         endingPreference: params.request.endingPreference ?? null,
+        narrativeConfig: params.request.narrativeConfig ?? null,
       },
+      evaluationCriteria: formatDef.evaluationCriteria,
+      validationRules: formatDef.validationRules,
+      formatValidationReport,
       episodePlan: params.plan,
       wordCountAssessment,
       structuredEpisode: params.structuredEpisode,
@@ -320,24 +369,55 @@ export async function evaluateStoryStep(params: {
     timeoutMs: 120_000,
   });
 
-  const normalizedFindings = res.data.findings.map((finding) => ({
+  const normalizedFindings: EvaluationFinding[] = res.data.findings.map((finding) => ({
     ...finding,
     evidence: normalizeEvidenceSceneIds(finding.evidence, params.structuredEpisode),
   }));
 
+  const fallbackSceneId = firstSceneId(params.structuredEpisode);
+  for (const fmtIssue of formatValidationReport.issues) {
+    if (fmtIssue.severity === "blocker") {
+      normalizedFindings.push({
+        id: fmtIssue.id,
+        dimension: format === "screenplay" || format === "stage_play" ? "visualizability" : "audioSuitability",
+        severity: "blocker",
+        message: `[Format: ${formatDef.displayName}] ${fmtIssue.message}`,
+        recommendedRevision: `Fix ${fmtIssue.ruleId} so output strictly follows ${formatDef.displayName} format rules.`,
+        evidence: [
+          {
+            sceneId:
+              fmtIssue.locationRef &&
+              params.structuredEpisode.scenes.some((s) => s.id === fmtIssue.locationRef)
+                ? fmtIssue.locationRef
+                : fallbackSceneId,
+          },
+        ],
+      });
+    }
+  }
+
   const hasBlocker = normalizedFindings.some((f) => f.severity === "blocker");
-  const computedPass = res.data.passed && res.data.overallScore >= 6.5 && !hasBlocker;
+  const computedPass =
+    res.data.passed &&
+    res.data.overallScore >= 6.5 &&
+    !hasBlocker &&
+    formatValidationReport.passed;
 
   const evaluation: QualityEvaluation = {
     ...res.data,
     findings: normalizedFindings,
     wordCountAssessment,
+    formatValidation: formatValidationReport,
     passed: computedPass,
+    passReason: !formatValidationReport.passed
+      ? `Format validation failed (${formatValidationReport.blockerCount} blocker(s) for ${formatDef.displayName}): ${res.data.passReason}`
+      : res.data.passReason,
   };
 
   return {
     evaluation,
     wordCountAssessment,
+    formatValidationReport,
     usage: res.metadata.usage,
   };
 }
@@ -354,6 +434,9 @@ export async function checkContinuityStep(params: {
   continuityReport: ContinuityReport;
   usage: TokenUsage;
 }> {
+  const format = params.request.outputFormat;
+  const formatDef = getEpisodeFormatDefinition(format);
+
   const deterministicFindings = runDeterministicContinuityChecks({
     structuredEpisode: params.structuredEpisode,
     renderedEpisode: params.renderedEpisode,
@@ -365,9 +448,12 @@ export async function checkContinuityStep(params: {
   const tmpl = getPromptTemplate("episode.continuity-checker.v1");
   const res = await params.deps.chatModel.generateStructured({
     promptId: tmpl.id,
-    promptVersion: tmpl.version,
+    promptVersion: `${tmpl.version}:${format}`,
     systemPrompt: tmpl.systemPrompt,
     userPrompt: tmpl.buildUserPrompt({
+      outputFormat: format,
+      formatDisplayName: formatDef.displayName,
+      continuityGuidance: formatDef.continuityGuidance,
       universe: {
         name: params.context.universe.name,
         tone: params.context.universe.tone,
@@ -470,12 +556,17 @@ export function shouldReviseEpisode(params: {
   evaluation: QualityEvaluation;
   continuityReport: ContinuityReport;
   wordCountAssessment: WordCountAssessment;
+  formatValidationReport?: FormatValidationReport;
   revisionCount: number;
   maxRevisions?: number;
 }): boolean {
   const maxRevisions = params.maxRevisions ?? 2;
   if (params.revisionCount >= maxRevisions) {
     return false;
+  }
+
+  if (params.formatValidationReport && !params.formatValidationReport.passed) {
+    return true;
   }
 
   if (params.continuityReport.blockerCount > 0) {
@@ -497,8 +588,21 @@ export function buildRevisionInstructions(params: {
   evaluation: QualityEvaluation;
   continuityReport: ContinuityReport;
   wordCountAssessment: WordCountAssessment;
+  formatValidationReport?: FormatValidationReport;
+  outputFormat?: OutputFormat;
 }): string[] {
   const instructions: string[] = [];
+
+  if (params.formatValidationReport) {
+    for (const issue of params.formatValidationReport.issues) {
+      if (issue.severity === "blocker" || issue.severity === "warning") {
+        instructions.push(`[Format ${issue.ruleId}] ${issue.message}`);
+      }
+    }
+    if (!params.formatValidationReport.passed && params.outputFormat) {
+      instructions.push(getEpisodeFormatDefinition(params.outputFormat).revisionInstructions);
+    }
+  }
 
   for (const finding of params.continuityReport.findings) {
     if (finding.severity === "blocker") {
@@ -518,7 +622,7 @@ export function buildRevisionInstructions(params: {
 
   if (!params.wordCountAssessment.withinTolerance) {
     instructions.push(
-      `Adjust spoken narration word count from ${params.wordCountAssessment.actualWords} words into ${params.wordCountAssessment.minimumWords}–${params.wordCountAssessment.maximumWords} words.`,
+      `Adjust word count from ${params.wordCountAssessment.actualWords} words into ${params.wordCountAssessment.minimumWords}–${params.wordCountAssessment.maximumWords} words.`,
     );
   }
 
@@ -533,10 +637,12 @@ export async function runEvaluationAndContinuityPass(params: {
   plan: EpisodePlan;
   structuredEpisode: StructuredEpisode;
   renderedEpisode: RenderedEpisode;
+  formatValidationReport?: FormatValidationReport;
 }): Promise<{
   evaluation: QualityEvaluation;
   continuityReport: ContinuityReport;
   wordCountAssessment: WordCountAssessment;
+  formatValidationReport: FormatValidationReport;
   usage: TokenUsage;
 }> {
   const evalResult = await evaluateStoryStep({
@@ -546,6 +652,9 @@ export async function runEvaluationAndContinuityPass(params: {
     plan: params.plan,
     structuredEpisode: params.structuredEpisode,
     renderedEpisode: params.renderedEpisode,
+    ...(params.formatValidationReport
+      ? { formatValidationReport: params.formatValidationReport }
+      : {}),
   });
 
   const continuityResult = await checkContinuityStep({
@@ -562,6 +671,7 @@ export async function runEvaluationAndContinuityPass(params: {
     evaluation: evalResult.evaluation,
     continuityReport: continuityResult.continuityReport,
     wordCountAssessment: evalResult.wordCountAssessment,
+    formatValidationReport: evalResult.formatValidationReport,
     usage: addTokenUsage(evalResult.usage, continuityResult.usage),
   };
 }

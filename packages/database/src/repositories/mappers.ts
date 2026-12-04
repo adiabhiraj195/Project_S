@@ -14,6 +14,7 @@ import {
   type CharacterVoiceProfile,
   type ContentBoundaries,
   type ContinuityReport,
+  type OutputFormat,
   type QualityEvaluation,
   type RelationshipCurrentState,
   type StructuredEpisode,
@@ -119,15 +120,21 @@ export function parseAutoGenConfig(value: Prisma.JsonValue): AutoGenerationConfi
 export function parseStructuredEpisode(
   value: Prisma.JsonValue,
   fallbackTitle: string,
-  fallbackFormat: "prose" | "screenplay" | "narration_script" | "audio_drama",
+  fallbackFormat: OutputFormat,
 ): StructuredEpisode {
   const parsed = structuredEpisodeSchema.safeParse(value);
-  if (parsed.success) return parsed.data;
+  if (parsed.success) {
+    return {
+      ...parsed.data,
+      outputFormat: parsed.data.outputFormat ?? parsed.data.format,
+    };
+  }
   return {
     schemaVersion: 1,
     episodeTitle: fallbackTitle,
     synopsis: "",
     format: fallbackFormat,
+    outputFormat: fallbackFormat,
     scenes: [
       {
         id: "scene_fallback",

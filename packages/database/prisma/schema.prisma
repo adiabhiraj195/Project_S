@@ -85,10 +85,15 @@ enum EpisodeType {
 }
 
 enum OutputFormat {
-  prose
+  novel_prose
+  short_story
   screenplay
-  narration_script
   audio_drama
+  audiobook_narration
+  stage_play
+  interactive_fiction
+  prose
+  narration_script
 }
 
 enum EpisodeStatus {

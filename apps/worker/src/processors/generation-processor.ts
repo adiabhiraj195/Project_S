@@ -3,6 +3,8 @@ import { ZodError } from "zod";
 import {
   generationJobPayloadSchema,
   type GenerationJobPayload,
+  type NarrativeConfig,
+  type OutputFormat,
   type WorkflowType,
 } from "@story-engine/contracts";
 import type { GenerationRunEntity, RepositoryRegistry } from "@story-engine/domain";
@@ -13,6 +15,8 @@ export interface GenerationWorkflowExecutor {
     run: GenerationRunEntity;
     action: "start" | "resume";
     resumeData?: Record<string, unknown>;
+    jobOutputFormat?: OutputFormat;
+    jobNarrativeConfig?: NarrativeConfig;
     logger: AppLogger;
   }): Promise<{
     status: "awaiting_review" | "approved" | "rejected";
@@ -139,6 +143,8 @@ export function createGenerationJobProcessor(deps: {
         run,
         action,
         ...(job.data.resumeData ? { resumeData: job.data.resumeData } : {}),
+        ...(payload.outputFormat ? { jobOutputFormat: payload.outputFormat } : {}),
+        ...(payload.narrativeConfig ? { jobNarrativeConfig: payload.narrativeConfig } : {}),
         logger: jobLog,
       });
 

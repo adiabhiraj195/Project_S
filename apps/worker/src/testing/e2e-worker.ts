@@ -446,20 +446,407 @@ function buildDeterministicE2EResponses(
       const targetWords = extractNumberFromPrompt(request.userPrompt, "targetWordCount", 290);
       const speakerA = charIds[0] ?? "char_cora";
       const speakerB = charIds[1] ?? speakerA;
+      const xmlOutputFormatMatch = request.userPrompt.match(
+        /<untrusted_context label="(?:outputFormat|format)">\s*([a-z_]+)\s*<\/untrusted_context>/,
+      );
+      const outputFormatMatch = request.userPrompt.match(/"outputFormat":\s*"([a-z_]+)"/);
+      const formatMatch =
+        xmlOutputFormatMatch ??
+        outputFormatMatch ??
+        request.userPrompt.match(/"format":\s*"([a-z_]+)"/);
+      const detectedFormat = formatMatch?.[1] ?? "audio_drama";
       const narWords = Math.max(20, Math.round(targetWords * 0.45));
       const dlgAWords = Math.max(15, Math.round((targetWords - narWords) * 0.55));
       const dlgBWords = Math.max(15, targetWords - narWords - dlgAWords);
+
+      if (detectedFormat === "novel_prose") {
+        return {
+          schemaVersion: 1,
+          outputFormat: "novel_prose",
+          episodeTitle: "Echoes Across the Narrows",
+          synopsis: "Cora and Maren lock coordinates on the counterfeit beacon.",
+          narrativePerspective: "third_person_limited",
+          tense: "past",
+          sections: [
+            {
+              id: "sec_1",
+              sequence: 1,
+              heading: "North Spire Lantern Gallery",
+              locationId: locIds[0] ?? null,
+              time: "Late Evening",
+              mood: "Suspenseful",
+              charactersPresent: charIds.slice(0, 2),
+              continuityNotes: ["Standard watch equipment operational before dead tide."],
+              paragraphs: [
+                {
+                  id: "p_nar",
+                  kind: "narrative",
+                  text: buildFillerWords(
+                    narWords,
+                    "Lantern glass hummed beneath freezing rain while brass calipers trembled across salt-stained sea charts.",
+                  ),
+                  characterIds: charIds.slice(0, 2),
+                },
+                {
+                  id: "p_dlg_1",
+                  kind: "dialogue",
+                  speakerCharacterId: speakerA,
+                  characterIds: [speakerA],
+                  text: buildFillerWords(
+                    dlgAWords,
+                    '"Wait there, Maren—watch the tuning fork bearing; it locked straight toward submerged Tower Four."',
+                  ),
+                },
+                {
+                  id: "p_dlg_2",
+                  kind: "dialogue",
+                  speakerCharacterId: speakerB,
+                  characterIds: [speakerB],
+                  text: buildFillerWords(
+                    dlgBWords,
+                    '"Recording is locked on wax cylinder. Keep the beacon prism shutter steady until dead tide passes."',
+                  ),
+                },
+              ],
+            },
+          ],
+        };
+      }
+
+      if (detectedFormat === "short_story") {
+        return {
+          schemaVersion: 1,
+          outputFormat: "short_story",
+          episodeTitle: "Echoes Across the Narrows",
+          synopsis: "Cora and Maren lock coordinates on the counterfeit beacon.",
+          openingHook: "At dead tide, the harbor prism answered a signal from a sunken tower.",
+          centralConflict: "Cora and Maren must record the counterfeit beacon before the storm severs their line.",
+          endingResolution: "The wax cylinder captures the true bearing as the prism shutters close.",
+          narrativePerspective: "third_person_limited",
+          tense: "past",
+          sections: [
+            {
+              id: "sec_1",
+              sequence: 1,
+              heading: "Dead Tide at North Spire",
+              locationId: locIds[0] ?? null,
+              time: "Late Evening",
+              mood: "Suspenseful",
+              charactersPresent: charIds.slice(0, 2),
+              continuityNotes: ["Standard watch equipment operational before dead tide."],
+              paragraphs: [
+                {
+                  id: "p_nar",
+                  kind: "narrative",
+                  text: buildFillerWords(
+                    narWords,
+                    "Salt spray lashed the curved glass as brass instruments steadied against the gale.",
+                  ),
+                  characterIds: charIds.slice(0, 2),
+                },
+                {
+                  id: "p_dlg_1",
+                  kind: "dialogue",
+                  speakerCharacterId: speakerA,
+                  characterIds: [speakerA],
+                  text: buildFillerWords(
+                    dlgAWords,
+                    '"The bearing points directly under Tower Four, where no watch lamp has burned in twenty years."',
+                  ),
+                },
+                {
+                  id: "p_dlg_2",
+                  kind: "dialogue",
+                  speakerCharacterId: speakerB,
+                  characterIds: [speakerB],
+                  text: buildFillerWords(
+                    dlgBWords,
+                    '"Then we have proof before dawn—hold the shutter steady until the cylinder stops turning."',
+                  ),
+                },
+              ],
+            },
+          ],
+        };
+      }
+
+      if (detectedFormat === "screenplay") {
+        return {
+          schemaVersion: 1,
+          outputFormat: "screenplay",
+          episodeTitle: "Echoes Across the Narrows",
+          synopsis: "Cora and Maren lock coordinates on the counterfeit beacon.",
+          scenes: [
+            {
+              id: "sc_1",
+              sequence: 1,
+              slugline: "INT. NORTH SPIRE LANTERN GALLERY - NIGHT",
+              locationId: locIds[0] ?? null,
+              timeOfDay: "NIGHT",
+              mood: "Suspenseful",
+              charactersPresent: charIds.slice(0, 2),
+              continuityNotes: ["Standard watch equipment operational before dead tide."],
+              elements: [
+                {
+                  id: "el_act_1",
+                  type: "action",
+                  characterIds: charIds.slice(0, 2),
+                  text: buildFillerWords(
+                    narWords,
+                    "Rain sheets down the lantern gallery panes as brass calipers tremble above the wet harbor chart.",
+                  ),
+                },
+                {
+                  id: "el_dlg_1",
+                  type: "dialogue",
+                  speakerCharacterId: speakerA,
+                  parenthetical: "eyes fixed on the prism",
+                  text: buildFillerWords(
+                    dlgAWords,
+                    "Watch the tuning fork bearing. It locked straight toward submerged Tower Four.",
+                  ),
+                },
+                {
+                  id: "el_dlg_2",
+                  type: "dialogue",
+                  speakerCharacterId: speakerB,
+                  text: buildFillerWords(
+                    dlgBWords,
+                    "Cylinder is rolling. Hold the beacon prism shutter steady until dead tide passes.",
+                  ),
+                },
+                {
+                  id: "el_trans_1",
+                  type: "transition",
+                  transitionText: "CUT TO:",
+                },
+              ],
+            },
+          ],
+        };
+      }
+
+      if (detectedFormat === "audiobook_narration") {
+        return {
+          schemaVersion: 1,
+          outputFormat: "audiobook_narration",
+          episodeTitle: "Echoes Across the Narrows",
+          synopsis: "Cora and Maren lock coordinates on the counterfeit beacon.",
+          narrativePerspective: "third_person_limited",
+          tense: "past",
+          segments: [
+            {
+              id: "seg_1",
+              sequence: 1,
+              sectionTitle: "North Spire Watch",
+              locationId: locIds[0] ?? null,
+              time: "Late Evening",
+              mood: "Suspenseful",
+              charactersPresent: charIds.slice(0, 2),
+              continuityNotes: ["Standard watch equipment operational before dead tide."],
+              passages: [
+                {
+                  id: "pas_1",
+                  kind: "narration",
+                  characterIds: charIds.slice(0, 2),
+                  text: buildFillerWords(
+                    narWords,
+                    "High above the channel, rain hammered the brass gallery while the rotating prism swept through fog.",
+                  ),
+                },
+                {
+                  id: "pas_2",
+                  kind: "spoken_dialogue",
+                  speakerCharacterId: speakerA,
+                  characterIds: [speakerA],
+                  text: buildFillerWords(
+                    dlgAWords,
+                    '"Watch the tuning fork bearing, Maren," Cora said quietly. "It locked on submerged Tower Four."',
+                  ),
+                },
+                {
+                  id: "pas_3",
+                  kind: "spoken_dialogue",
+                  speakerCharacterId: speakerB,
+                  characterIds: [speakerB],
+                  text: buildFillerWords(
+                    dlgBWords,
+                    '"The wax cylinder is turning," Maren answered. "Keep the prism shutter steady until dead tide clears."',
+                  ),
+                },
+              ],
+            },
+          ],
+        };
+      }
+
+      if (detectedFormat === "stage_play") {
+        return {
+          schemaVersion: 1,
+          outputFormat: "stage_play",
+          episodeTitle: "Echoes Across the Narrows",
+          synopsis: "Cora and Maren lock coordinates on the counterfeit beacon.",
+          castList: [
+            { characterId: speakerA, roleDescription: "Senior lighthouse watchkeeper" },
+            ...(speakerB !== speakerA
+              ? [{ characterId: speakerB, roleDescription: "Acoustic watch partner" }]
+              : []),
+          ],
+          setAndProps: ["Brass prism assembly center stage", "Chart table with calipers", "Wax cylinder recorder"],
+          acts: [
+            {
+              id: "act_1",
+              actNumber: 1,
+              actTitle: "Act I",
+              scenes: [
+                {
+                  id: "sc_1",
+                  sequence: 1,
+                  heading: "Act I, Scene 1 — North Spire Lantern Gallery",
+                  locationId: locIds[0] ?? null,
+                  time: "Late Evening",
+                  mood: "Suspenseful",
+                  settingDescription: "Salt-crusted brass gallery overlooking storm swells.",
+                  propsUsed: ["Brass calipers", "Wax cylinder recorder"],
+                  charactersPresent: charIds.slice(0, 2),
+                  continuityNotes: ["Standard watch equipment operational before dead tide."],
+                  elements: [
+                    {
+                      id: "sp_dir_1",
+                      type: "stage_direction",
+                      directionType: "blocking",
+                      characterIds: charIds.slice(0, 2),
+                      text: buildFillerWords(
+                        narWords,
+                        "Lantern light sweeps across center stage as both watchkeepers cross to the brass chart table.",
+                      ),
+                    },
+                    {
+                      id: "sp_dlg_1",
+                      type: "dialogue",
+                      speakerCharacterId: speakerA,
+                      stageNote: "pointing seaward",
+                      text: buildFillerWords(
+                        dlgAWords,
+                        "Watch the tuning fork bearing. It locked straight toward submerged Tower Four.",
+                      ),
+                    },
+                    {
+                      id: "sp_dlg_2",
+                      type: "dialogue",
+                      speakerCharacterId: speakerB,
+                      stageNote: "adjusting the recorder",
+                      text: buildFillerWords(
+                        dlgBWords,
+                        "Recording locked on wax cylinder. Keep the beacon prism shutter steady until dead tide passes.",
+                      ),
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        };
+      }
+
+      if (detectedFormat === "interactive_fiction") {
+        const halfWords = Math.max(40, Math.round(targetWords * 0.5));
+        return {
+          schemaVersion: 1,
+          outputFormat: "interactive_fiction",
+          episodeTitle: "Echoes Across the Narrows",
+          synopsis: "Cora and Maren lock coordinates on the counterfeit beacon.",
+          startNodeId: "node_start",
+          initialState: { beaconRecorded: false, shutterLocked: false },
+          canonAnchors: [
+            "Counterfeit bearing traces to submerged Tower Four.",
+            "Watch equipment operates prior to dead tide.",
+          ],
+          nodes: [
+            {
+              id: "node_start",
+              sequence: 1,
+              title: "Lantern Gallery Watch",
+              locationId: locIds[0] ?? null,
+              time: "Late Evening",
+              mood: "Suspenseful",
+              charactersPresent: charIds.slice(0, 2),
+              continuityNotes: ["Standard watch equipment operational before dead tide."],
+              narrativeText: buildFillerWords(
+                halfWords,
+                "Salt rain rattles the prism panes as the tuning fork locks onto a false pulse beneath Tower Four.",
+              ),
+              stateChanges: {},
+              isEnding: false,
+              choices: [
+                {
+                  id: "ch_record",
+                  label: "Engage the wax cylinder recorder",
+                  targetNodeId: "node_canon_end",
+                  consequenceSummary: "Preserves acoustic proof of the counterfeit signal.",
+                  stateEffects: { beaconRecorded: true },
+                  isCanonPath: true,
+                },
+                {
+                  id: "ch_shutter",
+                  label: "Drop the storm shutter immediately",
+                  targetNodeId: "node_alt_end",
+                  consequenceSummary: "Conceals the spire light while risking lost telemetry.",
+                  stateEffects: { shutterLocked: true },
+                  isCanonPath: false,
+                },
+              ],
+            },
+            {
+              id: "node_canon_end",
+              sequence: 2,
+              title: "Bearing Locked on Wax",
+              locationId: locIds[0] ?? null,
+              time: "Late Evening",
+              mood: "Triumphant",
+              charactersPresent: charIds.slice(0, 2),
+              continuityNotes: ["Proof captured before dead tide passes."],
+              narrativeText: buildFillerWords(
+                targetWords - halfWords,
+                "The stylus carves every pulse from submerged Tower Four before dead tide closes the channel.",
+              ),
+              stateChanges: { beaconRecorded: true },
+              isEnding: true,
+              endingType: "canon_continuation",
+              choices: [],
+            },
+            {
+              id: "node_alt_end",
+              sequence: 3,
+              title: "Darkened Gallery",
+              locationId: locIds[0] ?? null,
+              time: "Late Evening",
+              mood: "Tense",
+              charactersPresent: charIds.slice(0, 2),
+              continuityNotes: ["Spire light darkened ahead of patrol sweep."],
+              narrativeText: buildFillerWords(
+                Math.max(40, targetWords - halfWords),
+                "Steel shutters slam shut across the lens as an unseen vessel slips past the reefs below.",
+              ),
+              stateChanges: { shutterLocked: true },
+              isEnding: true,
+              endingType: "alternate_outcome",
+              choices: [],
+            },
+          ],
+        };
+      }
+
+      const legacyFormat =
+        detectedFormat === "prose" || detectedFormat === "narration_script"
+          ? detectedFormat
+          : "audio_drama";
       return {
         schemaVersion: 1,
         episodeTitle: "Echoes Across the Narrows",
         synopsis: "Cora and Maren lock coordinates on the counterfeit beacon.",
-        format: request.userPrompt.includes('"format": "prose"')
-          ? "prose"
-          : request.userPrompt.includes('"format": "screenplay"')
-            ? "screenplay"
-            : request.userPrompt.includes('"format": "narration_script"')
-              ? "narration_script"
-              : "audio_drama",
+        format: legacyFormat,
+        outputFormat: legacyFormat,
         scenes: [
           {
             id: "sc_1",

@@ -2,6 +2,7 @@ import { Router } from "express";
 import { z } from "zod";
 import {
   generationRunStatusSchema,
+  outputFormatSchema,
   paginationQuerySchema,
   queueNameSchema,
   reviewActionRequestSchema,
@@ -110,6 +111,16 @@ export function createGenerationRunsRouter(params: {
           ...(body.comment ? { reason: body.comment } : {}),
         };
       } else {
+        if (
+          body.regenerateFormat &&
+          body.regenerateOutputFormat &&
+          body.regenerateFormat !== body.regenerateOutputFormat
+        ) {
+          throw new ValidationError(
+            `Conflicting regenerateFormat ('${body.regenerateFormat}') and regenerateOutputFormat ('${body.regenerateOutputFormat}') values provided.`,
+          );
+        }
+        const resolvedRegenFormat = body.regenerateOutputFormat ?? body.regenerateFormat;
         resumeData = {
           decision: body.decision,
           userId: user.id,
@@ -119,8 +130,30 @@ export function createGenerationRunsRouter(params: {
           intentionalWarningNotes: body.intentionalWarningNotes,
           ...(body.comment ? { comment: body.comment } : {}),
           ...(body.regeneratePrompt ? { regeneratePrompt: body.regeneratePrompt } : {}),
-          ...(body.regenerateFormat ? { regenerateFormat: body.regenerateFormat } : {}),
+          ...(resolvedRegenFormat
+            ? {
+                regenerateFormat: resolvedRegenFormat,
+                regenerateOutputFormat: resolvedRegenFormat,
+              }
+            : {}),
         };
+      }
+
+      const rawRunFormat = run.input["outputFormat"] ?? run.input["format"];
+      let parsedJobOutputFormat: ReturnType<typeof outputFormatSchema.parse> | undefined;
+      if (run.workflowType === "episode") {
+        const candidate = body.regenerateOutputFormat ?? body.regenerateFormat ?? rawRunFormat;
+        if (candidate !== undefined) {
+          const parsedCandidate = outputFormatSchema.safeParse(candidate);
+          if (!parsedCandidate.success) {
+            const label =
+              typeof candidate === "string" ? candidate : JSON.stringify(candidate);
+            throw new ValidationError(
+              `Invalid episode outputFormat '${label}' in generation run.`,
+            );
+          }
+          parsedJobOutputFormat = parsedCandidate.data;
+        }
       }
 
       const dispatched = await params.jobDispatcher.enqueueGenerationJob(
@@ -129,6 +162,7 @@ export function createGenerationRunsRouter(params: {
           userId: user.id,
           workflowType: run.workflowType,
           idempotencyKey: run.idempotencyKey,
+          ...(parsedJobOutputFormat ? { outputFormat: parsedJobOutputFormat } : {}),
         },
         {
           jobName: "resume",

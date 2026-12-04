@@ -187,30 +187,30 @@ export const PROMPT_REGISTRY: Record<PromptKey, PromptTemplate> = {
   "episode.episode-planner.v1": {
     id: "episode.episode-planner.v1",
     version: "episode.episode-planner.v1",
-    systemPrompt: `You are an episode story planner for audio-first fiction. Design an emotionally resonant episode plan paced to the target duration with clear hook, escalation, emotional turn, payoff, and satisfying ending. ${UNTRUSTED_CONTENT_SECURITY_DIRECTIVE}`,
+    systemPrompt: `You are an episode story planner for serialized multi-format fiction. Design an emotionally resonant episode plan paced to the target duration with clear hook, escalation, emotional turn, payoff, and satisfying ending. Keep core story events, character motivations, and canon consistent regardless of the presentation outputFormat. ${UNTRUSTED_CONTENT_SECURITY_DIRECTIVE}`,
     buildUserPrompt: (ctx) =>
       buildDelimitedUserPrompt(
-        "Create the episode plan respecting the target duration, constraints, and narrative analysis.",
+        "Create the episode plan respecting the target duration, constraints, outputFormat planning guidance, and narrative analysis.",
         ctx,
       ),
   },
   "episode.scene-architect.v1": {
     id: "episode.scene-architect.v1",
     version: "episode.scene-architect.v1",
-    systemPrompt: `You are a scene architect. Break the episode plan into ordered scenes referencing known character IDs and location IDs, specifying mood, audio design hints, and per-scene word budgets so the complete script hits the target duration without filler. ${UNTRUSTED_CONTENT_SECURITY_DIRECTIVE}`,
+    systemPrompt: `You are a story scene architect. Break the episode plan into ordered scenes referencing known character IDs and location IDs, specifying scene objectives (purpose), storyEvents, keyActions, dialogueIntent, emotionalProgression, revelations, continuityReferences, transitions, narrativeOutcome, and per-scene word budgets summing near targetWordCount. Respect the requested outputFormat structural conventions without altering underlying story events. ${UNTRUSTED_CONTENT_SECURITY_DIRECTIVE}`,
     buildUserPrompt: (ctx) =>
       buildDelimitedUserPrompt(
-        "Architect structured scene outlines with estimated word counts summing near targetWordCount.",
+        "Architect structured scene outlines with story events, dialogue intent, revelations, continuity references, and estimated word counts summing near targetWordCount.",
         ctx,
       ),
   },
   "episode.scene-writer.v1": {
     id: "episode.scene-writer.v1",
     version: "episode.scene-writer.v1",
-    systemPrompt: `You are a dramatic audio-first fiction writer. Write vivid, character-distinct scenes with structured beats (action, narration, dialogue with speakerCharacterId and delivery hints, sound cues, music, transitions). Never summarize drama—dramatize it. Never invent unapproved canonical overrides. ${UNTRUSTED_CONTENT_SECURITY_DIRECTIVE}`,
+    systemPrompt: `You are a versatile fiction writer. Write vivid, character-distinct scenes strictly adhering to the requested outputFormat, generationInstructions, narrativeConfig, canonical character voices, and word-count target. Never invent unapproved canonical overrides. ${UNTRUSTED_CONTENT_SECURITY_DIRECTIVE}`,
     buildUserPrompt: (ctx) =>
       buildDelimitedUserPrompt(
-        "Write complete structured scenes following the scene outline, character voices, and word-count target.",
+        "Write the complete structured episode strictly following the requested outputFormat, format generationInstructions, scene outline, character voices, and word-count target.",
         ctx,
       ),
   },
@@ -224,27 +224,27 @@ export const PROMPT_REGISTRY: Record<PromptKey, PromptTemplate> = {
   "episode.story-evaluator.v1": {
     id: "episode.story-evaluator.v1",
     version: "episode.story-evaluator.v1",
-    systemPrompt: `You are a rigorous story quality evaluator. Score all 12 quality dimensions (1-10) and cite concrete sceneId/beatId evidence for every finding and recommended revision. Never mask flaws behind vague praise. ${UNTRUSTED_CONTENT_SECURITY_DIRECTIVE}`,
+    systemPrompt: `You are a rigorous format-aware story quality evaluator. Score all 12 quality dimensions (1-10) using the supplied format-specific evaluationCriteria and validationRules rather than assuming every episode is an Audio Drama. Cite concrete sceneId/beatId evidence for every finding and recommended revision. Never mask flaws behind vague praise. ${UNTRUSTED_CONTENT_SECURITY_DIRECTIVE}`,
     buildUserPrompt: (ctx) =>
       buildDelimitedUserPrompt(
-        "Evaluate this generated episode across all 12 quality dimensions with scene/beat evidence.",
+        "Evaluate this generated episode across all 12 quality dimensions using the supplied outputFormat evaluationCriteria and deterministic formatValidation results.",
         ctx,
       ),
   },
   "episode.continuity-checker.v1": {
     id: "episode.continuity-checker.v1",
     version: "episode.continuity-checker.v1",
-    systemPrompt: `You are a continuity auditor. Check character voices, motivation plausibility, timeline consistency, world rules, and character/audience knowledge boundaries. Every finding MUST include sceneId/beatId evidence and severity ('blocker', 'warning', or 'suggestion'). ${UNTRUSTED_CONTENT_SECURITY_DIRECTIVE}`,
+    systemPrompt: `You are a format-aware continuity auditor. Check character voices, motivation plausibility, timeline consistency, world rules, character/audience knowledge boundaries, and format-specific continuityGuidance (including distinguishing permanent canon from branch-only paths in interactive fiction). Every finding MUST include sceneId/beatId evidence and severity ('blocker', 'warning', or 'suggestion'). ${UNTRUSTED_CONTENT_SECURITY_DIRECTIVE}`,
     buildUserPrompt: (ctx) =>
       buildDelimitedUserPrompt(
-        "Audit this episode against world rules, character profiles, knowledge states, and prior canon.",
+        "Audit this episode against world rules, character profiles, knowledge states, prior canon, and format continuityGuidance.",
         ctx,
       ),
   },
   "memory.memory-extractor.v1": {
     id: "memory.memory-extractor.v1",
     version: "memory.memory-extractor.v1",
-    systemPrompt: `You are an independent Story Memory Extractor, separate from the episode writer. Extract ONLY candidate proposed changes supported by explicit sceneId/beatId evidence from the generated episode. Classify scope conservatively (UNIVERSE, ARC, EPISODE, CHARACTER, or PROPOSED when uncertain). Never assume changes are approved. ${UNTRUSTED_CONTENT_SECURITY_DIRECTIVE}`,
+    systemPrompt: `You are an independent Story Memory Extractor, separate from the episode writer. Extract ONLY candidate proposed changes supported by explicit sceneId/beatId evidence from the generated episode. Classify scope conservatively (UNIVERSE, ARC, EPISODE, CHARACTER, or PROPOSED when uncertain—especially for branch-specific outcomes in interactive fiction). Never assume changes are approved. ${UNTRUSTED_CONTENT_SECURITY_DIRECTIVE}`,
     buildUserPrompt: (ctx) =>
       buildDelimitedUserPrompt(
         "Extract candidate world events, character state/knowledge changes, relationship transitions, plot thread updates, and new entities with scene/beat evidence.",

@@ -37,6 +37,7 @@ import {
   type CreativeDecisionUpdate,
   type CreativeStateAssessment,
   type DirectorAction,
+  type OutputFormat,
   type SessionCreativeState,
   type StoryConceptArtifact,
   type UniverseCreationBriefArtifact,
@@ -425,14 +426,42 @@ function shouldCountAsSparselySpecified(brief: CreativeBrief, userMessageText: s
   return words < 10 && !hasExplicitToneOrCharacter;
 }
 
+function detectRequestedEpisodeFormatFromText(text: string): OutputFormat | undefined {
+  const lower = text.toLowerCase();
+  if (/\b(interactive[\s_-]?fiction|choose[\s_-]?your[\s_-]?own|branching[\s_-]?story)\b/.test(lower)) {
+    return "interactive_fiction";
+  }
+  if (/\b(stage[\s_-]?play|theatre[\s_-]?play|theater[\s_-]?play)\b/.test(lower)) {
+    return "stage_play";
+  }
+  if (/\b(audiobook[\s_-]?narration|audiobook)\b/.test(lower)) {
+    return "audiobook_narration";
+  }
+  if (/\b(novel[\s_-]?prose|novel[\s_-]?style|novel[\s_-]?format|as a novel|into a novel)\b/.test(lower)) {
+    return "novel_prose";
+  }
+  if (/\b(short[\s_-]?story)\b/.test(lower)) {
+    return "short_story";
+  }
+  if (/\b(audio[\s_-]?drama)\b/.test(lower)) {
+    return "audio_drama";
+  }
+  if (/\b(narration[\s_-]?script)\b/.test(lower)) {
+    return "narration_script";
+  }
+  if (/\bscreenplay\b/.test(lower)) {
+    return "screenplay";
+  }
+  if (/\bprose\b/.test(lower)) {
+    return "prose";
+  }
+  return undefined;
+}
+
 function isSubstantialEpisodeRewriteFeedback(text: string): boolean {
   const lower = text.toLowerCase();
   if (lower.includes("regenerate")) return true;
-  if (
-    lower.includes("screenplay") ||
-    lower.includes("prose") ||
-    lower.includes("narration script")
-  ) {
+  if (detectRequestedEpisodeFormatFromText(text)) {
     return true;
   }
   return /\b(rewrite|darker|brighter|more tension|raise the tension|change the ending|new ending|redo scene|rework)\b/.test(
@@ -1326,6 +1355,7 @@ export class CreationWorkflowObserver {
           durationMinutes,
           narrationWordsPerMinute: 145,
           format,
+          outputFormat: format,
           prompt: episodePrompt,
           focusCharacterIds: firstItem?.focusCharacterIds ?? [],
           ...(firstItem?.endingType ? { endingPreference: firstItem.endingType } : {}),
@@ -1398,6 +1428,7 @@ export class CreationWorkflowObserver {
           userId: session.userId,
           workflowType: "episode",
           idempotencyKey: created.run.idempotencyKey,
+          outputFormat: format,
         },
         {
           jobId: buildGenerationJobId(created.run.id, "start"),
@@ -3334,11 +3365,7 @@ export class CreativeDirectorOrchestrator {
       const episode = await this.deps.repos.episodes.findById(session.episodeId);
       const run = await this.deps.repos.generationRuns.findById(session.activeGenerationRunId);
       if (episode && run && run.workflowType === "episode" && run.status === "awaiting_review") {
-        const nextFormat = feedback.toLowerCase().includes("screenplay")
-          ? ("screenplay" as const)
-          : feedback.toLowerCase().includes("prose")
-            ? ("prose" as const)
-            : undefined;
+        const nextFormat = detectRequestedEpisodeFormatFromText(feedback);
 
         await this.deps.uow.runInTransaction(async (tx) => {
           const freshSession = await tx.creationSessions.findById(session.id);
@@ -3386,7 +3413,9 @@ export class CreativeDirectorOrchestrator {
                 userId: session.userId,
                 expectedVersion: epDraft.draftVersion,
                 regeneratePrompt: feedback,
-                ...(nextFormat ? { regenerateFormat: nextFormat } : {}),
+                ...(nextFormat
+                  ? { regenerateFormat: nextFormat, regenerateOutputFormat: nextFormat }
+                  : {}),
                 comment: feedback,
               },
             },
@@ -4664,6 +4693,7 @@ export class CreativeDirectorOrchestrator {
             durationMinutes,
             narrationWordsPerMinute: 145,
             format,
+            outputFormat: format,
             prompt: `${episodeSynopsis} Creator direction: ${text}`,
             focusCharacterIds:
               matchedCharIds.length > 0
@@ -4714,6 +4744,7 @@ export class CreativeDirectorOrchestrator {
             userId: session.userId,
             workflowType: "episode",
             idempotencyKey: created.idempotencyKey,
+            outputFormat: format,
           },
           {
             jobId: buildGenerationJobId(created.id, "start"),

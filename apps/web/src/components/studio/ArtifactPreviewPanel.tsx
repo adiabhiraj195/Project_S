@@ -1004,7 +1004,7 @@ function ArtifactReadOnlyBody({
               <span className="rounded bg-surfaceElevated px-2 py-0.5">Genre: {c.genre}</span>
               <span className="rounded bg-surfaceElevated px-2 py-0.5">Tone: {c.tone}</span>
               <span className="rounded bg-surfaceElevated px-2 py-0.5">
-                Format: {c.targetFormat.replace("_", " ")} ({c.targetDurationMinutes}m)
+                Format: {c.targetFormat.replace(/_/g, " ")} ({c.targetDurationMinutes}m)
               </span>
               <span className="rounded bg-surfaceElevated px-2 py-0.5">
                 Rating: {c.contentBoundaries.ageRating}
@@ -1348,7 +1348,7 @@ function ArtifactReadOnlyBody({
                 <HeadphonesIcon className="h-4 w-4 text-accent" />
                 <span className="text-xs font-semibold text-white">Audio Narration Preview</span>
                 <span className="rounded bg-surfaceElevated px-2 py-0.5 text-[11px] text-slate-300">
-                  {d.format.replace("_", " ")} · {d.durationMinutes} min
+                  {d.format.replace(/_/g, " ")} · {d.durationMinutes} min
                 </span>
               </div>
               <div className="flex items-center gap-2">

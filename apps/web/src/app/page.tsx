@@ -153,8 +153,9 @@ export default function HomePage() {
             <h3 className="text-sm font-semibold text-white">Audio-First Episodes</h3>
           </div>
           <p className="mt-2.5 text-sm text-slate-300">
-            Structured scenes rendered to audio drama, narration script, screenplay, or prose with
-            spoken-word pacing budgets.
+            Structured episodes rendered to novel prose, short story, screenplay, audio drama,
+            audiobook narration, stage play, or interactive fiction with format-aware quality and
+            word-count budgets.
           </p>
         </div>
       </section>

@@ -4,6 +4,7 @@ import type {
   CreateCharacterRequest,
   CreateCreationSessionRequest,
   CreateEpisodeRequest,
+  CreateEpisodeRequestInput,
   CreateLocationRequest,
   CreateRelationshipRequest,
   CreateStoryArcRequest,
@@ -522,7 +523,10 @@ export class StoryEngineApiClient {
     return res.data;
   }
 
-  async createEpisode(universeId: string, input: CreateEpisodeRequest): Promise<EpisodeDto> {
+  async createEpisode(
+    universeId: string,
+    input: CreateEpisodeRequest | CreateEpisodeRequestInput,
+  ): Promise<EpisodeDto> {
     const res = await this.request<EpisodeDto>(`/universes/${universeId}/episodes`, {
       method: "POST",
       body: input,

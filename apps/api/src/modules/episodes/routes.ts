@@ -83,6 +83,8 @@ async function dispatchEpisodeGenerationRun(params: {
     }
   }
 
+  const requestedFormat = params.body.outputFormat ?? params.body.format ?? episode.format;
+
   const fullInput: Record<string, unknown> = {
     universeId: episode.universeId,
     ...(episode.storyArcId ? { storyArcId: episode.storyArcId } : {}),
@@ -90,7 +92,9 @@ async function dispatchEpisodeGenerationRun(params: {
     episodeType: episode.type,
     durationMinutes: params.body.durationMinutes ?? episode.durationMinutes,
     narrationWordsPerMinute: params.body.narrationWordsPerMinute ?? episode.narrationWordsPerMinute,
-    format: params.body.format ?? episode.format,
+    format: requestedFormat,
+    outputFormat: requestedFormat,
+    ...(params.body.narrativeConfig ? { narrativeConfig: params.body.narrativeConfig } : {}),
     prompt: params.body.prompt ?? (episode.synopsis.trim() || episode.title),
     focusCharacterIds: params.body.focusCharacterIds,
     ...(params.body.endingPreference ? { endingPreference: params.body.endingPreference } : {}),
@@ -130,6 +134,8 @@ async function dispatchEpisodeGenerationRun(params: {
         userId: params.userId,
         workflowType: "episode",
         idempotencyKey: run.idempotencyKey,
+        outputFormat: requestedFormat,
+        ...(params.body.narrativeConfig ? { narrativeConfig: params.body.narrativeConfig } : {}),
       },
       { jobName: "start" },
     );

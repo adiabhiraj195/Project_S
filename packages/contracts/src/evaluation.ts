@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { nonEmptyStringSchema, stableIdSchema } from "./common.js";
+import { formatValidationReportSchema } from "./episode.js";
 
 export const evaluationDimensionKeySchema = z.enum([
   "hookStrength",
@@ -73,6 +74,7 @@ export const qualityEvaluationSchema = z.object({
   passed: z.boolean(),
   passReason: nonEmptyStringSchema.max(1000),
   wordCountAssessment: wordCountAssessmentSchema,
+  formatValidation: formatValidationReportSchema.optional(),
 });
 export type QualityEvaluation = z.infer<typeof qualityEvaluationSchema>;
 

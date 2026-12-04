@@ -55,10 +55,20 @@ function dedupeList(items: string[], max = 8, maxItemLen = 900): string[] {
 
 function formatReadableOutputFormat(format: StoryConceptArtifact["targetFormat"]): string {
   switch (format) {
-    case "audio_drama":
-      return "Audio Drama";
+    case "novel_prose":
+      return "Novel-Style Prose";
+    case "short_story":
+      return "Short Story";
     case "screenplay":
       return "Screenplay";
+    case "audio_drama":
+      return "Audio Drama";
+    case "audiobook_narration":
+      return "Audiobook Narration";
+    case "stage_play":
+      return "Stage Play";
+    case "interactive_fiction":
+      return "Interactive Fiction";
     case "prose":
       return "Serialized Prose";
     case "narration_script":

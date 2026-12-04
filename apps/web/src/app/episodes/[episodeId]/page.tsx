@@ -8,7 +8,9 @@ import { useRequireAuth } from "../../../components/AuthProvider";
 import { Breadcrumbs } from "../../../components/Breadcrumbs";
 import { HeadphonesIcon, PauseIcon, PlayIcon } from "../../../components/Icons";
 import { EpisodeStatusBadge } from "../../../components/StatusBadge";
+import type { InteractiveStateValue } from "@story-engine/contracts";
 import { ApiClientError, apiClient } from "../../../lib/api-client";
+import { getEpisodeFormatLabel } from "../../../lib/episode-formats";
 import type {
   CharacterDto,
   EpisodeDto,
@@ -47,6 +49,10 @@ export default function EpisodeReaderAndPlayerPage() {
   const [playbackRate, setPlaybackRate] = useState(1);
   const [currentPositionSec, setCurrentPositionSec] = useState(0);
   const [activeSegmentIdx, setActiveSegmentIdx] = useState(0);
+  const [ifNodeId, setIfNodeId] = useState<string | null>(null);
+  const [ifState, setIfState] = useState<Record<string, InteractiveStateValue> | null>(null);
+  const [ifHistory, setIfHistory] = useState<string[] | null>(null);
+  const [showAllIfNodes, setShowAllIfNodes] = useState(false);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   const loadEpisodeReader = useCallback(async () => {
@@ -207,6 +213,20 @@ export default function EpisodeReaderAndPlayerPage() {
     await persistProgress(currentPositionSec, false);
   };
 
+  const formatPayload = activeVersion?.structuredContent.formatPayload;
+  const interactivePayload =
+    formatPayload?.outputFormat === "interactive_fiction" ? formatPayload : null;
+
+  const activeIfNode = useMemo(() => {
+    if (!interactivePayload) return null;
+    const targetId = ifNodeId ?? interactivePayload.startNodeId;
+    return (
+      interactivePayload.nodes.find((n) => n.id === targetId) ??
+      interactivePayload.nodes[0] ??
+      null
+    );
+  }, [interactivePayload, ifNodeId]);
+
   if (authLoading || loading) {
     return (
       <AppShell>
@@ -230,7 +250,20 @@ export default function EpisodeReaderAndPlayerPage() {
   }
 
   const scenes = activeVersion?.structuredContent.scenes ?? [];
+  const effectiveFormat =
+    episode.outputFormat ?? activeVersion?.structuredContent.outputFormat ?? episode.format;
   const activeBeatId = isPlaying ? segments[activeSegmentIdx]?.beatId : null;
+
+  const resolvedIfHistory =
+    ifHistory ?? (interactivePayload ? [interactivePayload.startNodeId] : []);
+  const resolvedIfState = ifState ?? interactivePayload?.initialState ?? {};
+
+  const resetInteractivePlaythrough = () => {
+    if (!interactivePayload) return;
+    setIfNodeId(interactivePayload.startNodeId);
+    setIfState(interactivePayload.initialState);
+    setIfHistory([interactivePayload.startNodeId]);
+  };
 
   return (
     <AppShell>
@@ -261,7 +294,7 @@ export default function EpisodeReaderAndPlayerPage() {
               </span>
             )}
             <span className="text-xs text-slate-400">
-              {episode.format} · {episode.durationMinutes} min
+              {getEpisodeFormatLabel(effectiveFormat)} · {episode.durationMinutes} min
             </span>
           </div>
           <h1 className="mt-3 font-editorial text-2xl font-semibold tracking-tight text-white sm:text-3xl">
@@ -395,12 +428,147 @@ export default function EpisodeReaderAndPlayerPage() {
           <div className="rounded-xl border border-borderSubtle bg-surface p-6 text-sm text-slate-400">
             No version content generated for this episode yet.
           </div>
+        ) : interactivePayload && activeIfNode && !showAllIfNodes ? (
+          <div className="grid gap-6 md:grid-cols-4">
+            <aside className="studio-card h-fit space-y-4 rounded-2xl p-4 md:sticky md:top-20 md:col-span-1">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+                  Interactive Path
+                </h2>
+                <button
+                  type="button"
+                  onClick={resetInteractivePlaythrough}
+                  className="text-xs font-medium text-accent hover:underline"
+                >
+                  Restart
+                </button>
+              </div>
+              <ol className="space-y-1 text-xs text-slate-300">
+                {resolvedIfHistory.map((nodeId, idx) => {
+                  const node = interactivePayload.nodes.find((n) => n.id === nodeId);
+                  return (
+                    <li key={`${nodeId}-${idx}`}>
+                      <button
+                        type="button"
+                        onClick={() => setIfNodeId(nodeId)}
+                        className={`w-full rounded-lg px-2 py-1 text-left transition ${
+                          nodeId === activeIfNode.id
+                            ? "bg-accent/15 font-semibold text-accent"
+                            : "hover:bg-surfaceElevated hover:text-white"
+                        }`}
+                      >
+                        {idx + 1}. {node?.title ?? nodeId}
+                      </button>
+                    </li>
+                  );
+                })}
+              </ol>
+              {Object.keys(resolvedIfState).length > 0 && (
+                <div className="border-t border-borderSubtle pt-3">
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                    Story State
+                  </p>
+                  <dl className="mt-1.5 space-y-1 text-xs">
+                    {Object.entries(resolvedIfState).map(([key, value]) => (
+                      <div key={key} className="flex items-center justify-between gap-2">
+                        <dt className="font-mono text-slate-400">{key}</dt>
+                        <dd className="font-mono text-slate-200">{String(value)}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                </div>
+              )}
+              <button
+                type="button"
+                onClick={() => setShowAllIfNodes(true)}
+                className="w-full rounded-lg border border-borderSubtle bg-surfaceElevated px-3 py-1.5 text-xs text-slate-200 hover:border-borderStrong"
+              >
+                Inspect All Nodes ({interactivePayload.nodes.length})
+              </button>
+            </aside>
+
+            <article className="studio-card space-y-6 rounded-2xl p-6 sm:p-8 md:col-span-3">
+              <header className="border-b border-borderSubtle pb-3">
+                <p className="font-mono text-xs uppercase tracking-wider text-accent">
+                  Node {activeIfNode.sequence} · {activeIfNode.time} · {activeIfNode.mood}
+                </p>
+                <h2 className="mt-1 font-editorial text-xl font-semibold text-white">
+                  {activeIfNode.title}
+                </h2>
+              </header>
+
+              <p className="max-w-[65ch] whitespace-pre-wrap text-sm leading-relaxed text-slate-100">
+                {activeIfNode.narrativeText}
+              </p>
+
+              {activeIfNode.isEnding ? (
+                <div className="rounded-xl border border-emerald-500/35 bg-emerald-950/25 p-4 text-sm text-emerald-200">
+                  <p className="font-semibold">
+                    Ending Reached
+                    {activeIfNode.endingType
+                      ? ` · ${activeIfNode.endingType.replace(/_/g, " ")}`
+                      : ""}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={resetInteractivePlaythrough}
+                    className="mt-3 rounded-lg bg-accent px-3.5 py-1.5 text-xs font-semibold text-slate-950 hover:bg-accentHover"
+                  >
+                    Play Another Path
+                  </button>
+                </div>
+              ) : (
+                <div className="space-y-2.5 pt-2">
+                  <p className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+                    Choose Next Action
+                  </p>
+                  <div className="space-y-2">
+                    {activeIfNode.choices.map((choice) => (
+                      <button
+                        key={choice.id}
+                        type="button"
+                        onClick={() => {
+                          const targetNode = interactivePayload.nodes.find(
+                            (n) => n.id === choice.targetNodeId,
+                          );
+                          setIfState({
+                            ...resolvedIfState,
+                            ...choice.stateEffects,
+                            ...(targetNode?.stateChanges ?? {}),
+                          });
+                          setIfHistory([...resolvedIfHistory, choice.targetNodeId]);
+                          setIfNodeId(choice.targetNodeId);
+                        }}
+                        className="block w-full rounded-xl border border-borderSubtle bg-canvas p-3.5 text-left transition hover:border-accent"
+                      >
+                        <p className="text-sm font-semibold text-white">{choice.label}</p>
+                        <p className="mt-0.5 text-xs text-slate-400">
+                          {choice.consequenceSummary}
+                        </p>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </article>
+          </div>
         ) : (
           <div className="grid gap-6 md:grid-cols-4">
             <aside className="studio-card h-fit rounded-2xl p-4 md:sticky md:top-20 md:col-span-1">
-              <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-                Scenes ({scenes.length})
-              </h2>
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+                  Scenes ({scenes.length})
+                </h2>
+                {interactivePayload && (
+                  <button
+                    type="button"
+                    onClick={() => setShowAllIfNodes(false)}
+                    className="text-xs font-medium text-accent hover:underline"
+                  >
+                    Play Mode
+                  </button>
+                )}
+              </div>
               <nav aria-label="Scene" className="mt-3 space-y-1">
                 {scenes.map((scene) => (
                   <a

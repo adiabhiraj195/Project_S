@@ -59,7 +59,7 @@ import type {
   UniverseCreationAuthorizationEntity,
 } from "../repositories.js";
 import { renderStructuredEpisode } from "../rules/episode-renderer.js";
-import { countNarrationWordsFromStructuredEpisode, countWords } from "../rules/word-count.js";
+import { countFormatWordCount, countWords } from "../rules/word-count.js";
 import { requireOwnedUniverse } from "./authorization.js";
 import {
   applyArtifactPatches,
@@ -2025,6 +2025,7 @@ export class CreationSessionService {
         episodeTitle: parsedDraft.title,
         synopsis: parsedDraft.synopsis,
         format: parsedDraft.format,
+        outputFormat: parsedDraft.format,
       };
       if (parsedDraft.structuredContent || !nextRendered) {
         const rendered = renderStructuredEpisode(nextStructured, {
@@ -2038,9 +2039,10 @@ export class CreationSessionService {
         renderedEpisode = rendered;
       } else {
         totalWordCount = countWords(nextRendered);
-        narrationWordCount = countNarrationWordsFromStructuredEpisode(nextStructured);
+        narrationWordCount = countFormatWordCount(nextStructured, parsedDraft.format);
         renderedEpisode = {
           format: parsedDraft.format,
+          outputFormat: parsedDraft.format,
           text: nextRendered,
           narrationWordCount,
           totalWordCount,

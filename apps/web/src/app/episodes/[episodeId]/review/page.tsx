@@ -20,6 +20,7 @@ import { SectionTabs, type SectionTabItem } from "../../../../components/Section
 import { EpisodeStatusBadge } from "../../../../components/StatusBadge";
 import { RejectDraftDialog } from "../../../../components/universe/RejectDraftDialog";
 import { ApiClientError, apiClient } from "../../../../lib/api-client";
+import { getEpisodeFormatLabel, getEpisodeFormatOptions } from "../../../../lib/episode-formats";
 import type {
   CharacterDto,
   EpisodeDto,
@@ -124,7 +125,7 @@ function EpisodeReviewContent() {
       setProposals(propList);
       setCharacters(charList);
       setRuns(runList.filter((r) => r.episodeId === episodeId));
-      setRegenFormat(ep.format);
+      setRegenFormat(ep.outputFormat ?? ep.format);
       setDraftTitle(ep.title);
       setDraftSynopsis(ep.synopsis);
 
@@ -198,7 +199,11 @@ function EpisodeReviewContent() {
         }),
       };
     });
-    setEditableStructured({ ...editableStructured, scenes: nextScenes });
+    setEditableStructured({
+      ...editableStructured,
+      formatPayload: undefined,
+      scenes: nextScenes,
+    });
   };
 
   const handleSaveScript = async (e: SyntheticEvent<HTMLFormElement>) => {
@@ -306,6 +311,7 @@ function EpisodeReviewContent() {
     try {
       const dispatch = await apiClient.regenerateEpisode(episode.id, {
         format: regenFormat,
+        outputFormat: regenFormat,
         prompt: regenPrompt.trim() || episode.synopsis || episode.title,
         focusCharacterIds: [],
         contentConstraints: [],
@@ -426,8 +432,8 @@ function EpisodeReviewContent() {
                 Draft v{episode.currentDraftVersion}
               </span>
               <span className="text-xs text-slate-400">
-                {episode.format} · {episode.durationMinutes} min ({episode.narrationWordsPerMinute}{" "}
-                WPM)
+                {getEpisodeFormatLabel(episode.outputFormat ?? episode.format)} ·{" "}
+                {episode.durationMinutes} min ({episode.narrationWordsPerMinute} WPM)
                 {currentVersion ? ` · ${currentVersion.narrationWordCount} spoken words` : ""}
               </span>
             </div>
@@ -500,10 +506,11 @@ function EpisodeReviewContent() {
                   onChange={(e) => setRegenFormat(e.target.value as OutputFormat)}
                   className="mt-1 w-full rounded-lg border border-borderSubtle bg-surface px-3 py-1.5 text-sm text-white"
                 >
-                  <option value="audio_drama">Audio Drama</option>
-                  <option value="narration_script">Narration Script</option>
-                  <option value="screenplay">Screenplay</option>
-                  <option value="prose">Prose</option>
+                  {getEpisodeFormatOptions(regenFormat).map((option) => (
+                    <option key={option.id} value={option.id}>
+                      {option.displayName}
+                    </option>
+                  ))}
                 </select>
               </div>
               <div className="md:col-span-2">
@@ -748,9 +755,46 @@ function EpisodeReviewContent() {
                   {currentVersion.qualityEvaluation.wordCountAssessment.minimumWords}–
                   {currentVersion.qualityEvaluation.wordCountAssessment.maximumWords}) —{" "}
                   {currentVersion.qualityEvaluation.wordCountAssessment.withinTolerance
-                    ? "Within ±10% tolerance"
-                    : "Outside ±10% tolerance"}
+                    ? "Within budget tolerance"
+                    : "Outside budget tolerance"}
                 </div>
+
+                {currentVersion.qualityEvaluation.formatValidation && (
+                  <div className="rounded-xl border border-borderSubtle bg-canvas p-3.5 text-xs text-slate-300">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-semibold text-white">
+                        Format Validation (
+                        {getEpisodeFormatLabel(
+                          currentVersion.qualityEvaluation.formatValidation.format,
+                        )}
+                        )
+                      </span>
+                      <span
+                        className={`rounded-full px-2.5 py-0.5 font-semibold ${
+                          currentVersion.qualityEvaluation.formatValidation.passed
+                            ? "bg-emerald-950/60 text-emerald-300"
+                            : "bg-rose-950/60 text-rose-200"
+                        }`}
+                      >
+                        {currentVersion.qualityEvaluation.formatValidation.passed
+                          ? "✓ Format Compliant"
+                          : `✕ ${currentVersion.qualityEvaluation.formatValidation.blockerCount} Blocker(s)`}
+                      </span>
+                    </div>
+                    {currentVersion.qualityEvaluation.formatValidation.issues.length > 0 && (
+                      <ul className="mt-2 space-y-1 text-slate-300">
+                        {currentVersion.qualityEvaluation.formatValidation.issues.map((issue) => (
+                          <li key={issue.id}>
+                            <span className="font-mono uppercase text-slate-400">
+                              [{issue.severity}]
+                            </span>{" "}
+                            {issue.message}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                )}
 
                 <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
                   {Object.entries(currentVersion.qualityEvaluation.dimensionScores).map(

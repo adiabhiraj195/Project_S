@@ -246,6 +246,7 @@ export interface EpisodeDto {
   durationMinutes: number;
   narrationWordsPerMinute: number;
   format: OutputFormat;
+  outputFormat?: OutputFormat;
   status: EpisodeStatus;
   currentDraftVersion: number;
   publishedVersionId: string | null;
