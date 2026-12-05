@@ -24,7 +24,7 @@ export interface SafeJobStatus {
 export interface JobDispatcher {
   enqueueGenerationJob(
     payload: GenerationJobPayload,
-    options?: { jobName?: "start" | "resume"; resumeData?: Record<string, unknown> },
+    options?: { jobName?: "start" | "resume" | "convert"; resumeData?: Record<string, unknown> },
   ): Promise<{ jobId: string; queue: QueueName }>;
   enqueueCreationJob?(
     payload: CreationOrchestrationJobPayload,
@@ -75,7 +75,7 @@ export class BullMqJobDispatcher implements JobDispatcher {
 
   async enqueueGenerationJob(
     payload: GenerationJobPayload,
-    options?: { jobName?: "start" | "resume"; resumeData?: Record<string, unknown> },
+    options?: { jobName?: "start" | "resume" | "convert"; resumeData?: Record<string, unknown> },
   ): Promise<{ jobId: string; queue: QueueName }> {
     const queueName = queueNameForWorkflow(payload.workflowType);
     const queue = this.getQueue(queueName);

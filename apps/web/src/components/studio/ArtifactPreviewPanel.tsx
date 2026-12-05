@@ -4,17 +4,20 @@ import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type {
   ApproveCreationArtifactRequest,
+  CharacterCollectionArtifact,
+  ConceptReadinessEvaluation,
   CreationArtifactDto,
   CreationArtifactType,
   CreationStage,
+  CreativeDecision,
   EpisodeDraftArtifact,
   EpisodeRoadmapArtifact,
   RelationshipOverviewArtifact,
   StoryArcArtifact,
   StoryConceptArtifact,
+  UniverseCreationBriefArtifact,
   UniverseSummaryArtifact,
   WorldFoundationArtifact,
-  CharacterCollectionArtifact,
 } from "../../lib/types";
 import {
   AlertTriangleIcon,
@@ -29,6 +32,7 @@ import {
 
 const ARTIFACT_LABELS: Record<CreationArtifactType, string> = {
   story_concept: "Story Concept",
+  universe_creation_brief: "Universe Brief",
   world_foundation: "World Foundation",
   character_collection: "Cast & Voices",
   relationship_overview: "Relationships",
@@ -36,6 +40,14 @@ const ARTIFACT_LABELS: Record<CreationArtifactType, string> = {
   story_arc: "Story Arc",
   episode_roadmap: "Episode Roadmap",
   episode_draft: "Episode Draft",
+};
+
+const DECISION_STATUS_LABELS: Record<CreativeDecision["status"], string> = {
+  user_approved: "User Approved",
+  user_established: "User Established",
+  ai_proposed: "AI Proposed",
+  user_rejected: "Excluded",
+  needs_clarification: "Needs Clarification",
 };
 
 function getApproveButtonLabel(
@@ -46,7 +58,7 @@ function getApproveButtonLabel(
     artifactType === "story_concept" &&
     (stage === "concept_review" || stage === "concept_approval")
   ) {
-    return "Approve Concept & Build Universe";
+    return "Approve Concept & Prepare Universe Brief";
   }
   if (artifactType === "world_foundation" && stage === "world_foundation_review") {
     return "Approve World Foundation & Review Cast";
@@ -89,10 +101,14 @@ export function ArtifactPreviewPanel({
   episodeId,
   artifacts,
   selectedArtifact,
+  creativeDecisions = [],
+  readinessEvaluation = null,
+  latestConceptRevision = 1,
   busy,
   onSelectArtifact,
   onSaveEdit,
   onApprove,
+  onAuthorizeUniverse,
   onRevise,
   onGoBack,
 }: {
@@ -103,6 +119,9 @@ export function ArtifactPreviewPanel({
   episodeId: string | null;
   artifacts: CreationArtifactDto[];
   selectedArtifact: CreationArtifactDto | null;
+  creativeDecisions?: CreativeDecision[];
+  readinessEvaluation?: ConceptReadinessEvaluation | null;
+  latestConceptRevision?: number;
   busy: boolean;
   onSelectArtifact: (artifact: CreationArtifactDto) => void;
   onSaveEdit: (
@@ -112,6 +131,7 @@ export function ArtifactPreviewPanel({
     changeSummary: string,
   ) => Promise<void>;
   onApprove: (artifactId: string, payload: ApproveCreationArtifactRequest) => Promise<void>;
+  onAuthorizeUniverse?: (conceptRevision: number, briefRevision: number) => Promise<void>;
   onRevise: (artifactId: string, feedback: string, requestAlternatives?: boolean) => Promise<void>;
   onGoBack: (artifactId: string, goBackToStage: CreationStage) => Promise<void>;
 }) {
@@ -230,6 +250,19 @@ export function ArtifactPreviewPanel({
       : null;
   const blockerCount = epDraft?.continuityReport?.blockerCount ?? 0;
 
+  const briefArtifactContent =
+    selectedArtifact.artifactType === "universe_creation_brief"
+      ? (selectedArtifact.content as unknown as UniverseCreationBriefArtifact)
+      : null;
+  const showBuildUniverseControl =
+    stage === "universe_creation_confirmation" &&
+    selectedArtifact.artifactType === "universe_creation_brief" &&
+    Boolean(onAuthorizeUniverse);
+  const conceptReadinessBlocked =
+    selectedArtifact.artifactType === "story_concept" &&
+    readinessEvaluation !== null &&
+    !readinessEvaluation.isReady;
+
   return (
     <aside
       aria-label="Live story artifact workspace"
@@ -326,6 +359,8 @@ export function ArtifactPreviewPanel({
             universeId={universeId}
             storyArcId={storyArcId}
             episodeId={episodeId}
+            creativeDecisions={creativeDecisions}
+            readinessEvaluation={readinessEvaluation}
             isPlayingAudio={isPlayingAudio}
             audioTick={audioTick}
             onTogglePlay={togglePlayEpisodeAudio}
@@ -391,6 +426,16 @@ export function ArtifactPreviewPanel({
                 Suggest Alternatives
               </button>
             )}
+            {stage === "universe_creation_confirmation" && (
+              <button
+                type="button"
+                disabled={busy || sessionStatus === "paused"}
+                onClick={() => void onGoBack(selectedArtifact.id, "concept_review")}
+                className="rounded-lg border border-borderSubtle px-2.5 py-1.5 text-xs text-slate-300 hover:border-borderStrong hover:text-white disabled:opacity-50"
+              >
+                Back to Concept
+              </button>
+            )}
             {stage === "character_review" && (
               <button
                 type="button"
@@ -403,12 +448,30 @@ export function ArtifactPreviewPanel({
             )}
           </div>
 
+          {showBuildUniverseControl && onAuthorizeUniverse && (
+            <button
+              type="button"
+              disabled={busy || sessionStatus === "paused"}
+              onClick={() =>
+                void onAuthorizeUniverse(
+                  briefArtifactContent?.sourceConceptRevision ?? latestConceptRevision,
+                  selectedArtifact.revision,
+                )
+              }
+              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-4 py-2 text-xs font-semibold text-slate-950 transition hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <SparklesIcon className="h-4 w-4" />
+              <span>Build this universe</span>
+            </button>
+          )}
+
           {approveLabel && (
             <button
               type="button"
               disabled={
                 busy ||
                 sessionStatus === "paused" ||
+                conceptReadinessBlocked ||
                 (selectedArtifact.artifactType === "episode_draft" && blockerCount > 0)
               }
               onClick={() =>
@@ -713,6 +776,120 @@ function ArtifactInlineEditor({
         </div>
       )}
 
+      {artifactType === "story_concept" && (
+        <div className="space-y-3">
+          <div>
+            <label
+              htmlFor="edit-central-mystery"
+              className="block text-xs font-medium text-slate-400"
+            >
+              Central Mystery (optional)
+            </label>
+            <textarea
+              id="edit-central-mystery"
+              rows={2}
+              value={asStr(value.centralMystery)}
+              onChange={(e) => setStr("centralMystery", e.target.value)}
+              className="mt-1 w-full rounded-lg border border-borderSubtle bg-canvas px-3 py-2 text-sm text-white focus:border-accent"
+            />
+          </div>
+          <div>
+            <label htmlFor="edit-stakes" className="block text-xs font-medium text-slate-400">
+              Personal & Story Stakes (optional)
+            </label>
+            <textarea
+              id="edit-stakes"
+              rows={2}
+              value={asStr(value.stakes)}
+              onChange={(e) => setStr("stakes", e.target.value)}
+              className="mt-1 w-full rounded-lg border border-borderSubtle bg-canvas px-3 py-2 text-sm text-white focus:border-accent"
+            />
+          </div>
+        </div>
+      )}
+
+      {artifactType === "universe_creation_brief" && (
+        <div className="space-y-3">
+          <div>
+            <label
+              htmlFor="edit-brief-title"
+              className="block text-xs font-medium text-slate-400"
+            >
+              Working Universe Title
+            </label>
+            <input
+              id="edit-brief-title"
+              type="text"
+              value={asStr(value.workingUniverseTitle)}
+              onChange={(e) => setStr("workingUniverseTitle", e.target.value)}
+              className="mt-1 w-full rounded-lg border border-borderSubtle bg-canvas px-3 py-2 text-sm text-white focus:border-accent"
+            />
+          </div>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div>
+              <label
+                htmlFor="edit-brief-genre"
+                className="block text-xs font-medium text-slate-400"
+              >
+                Genre
+              </label>
+              <input
+                id="edit-brief-genre"
+                type="text"
+                value={asStr(value.genre)}
+                onChange={(e) => setStr("genre", e.target.value)}
+                className="mt-1 w-full rounded-lg border border-borderSubtle bg-canvas px-3 py-2 text-sm text-white focus:border-accent"
+              />
+            </div>
+            <div>
+              <label
+                htmlFor="edit-brief-tone"
+                className="block text-xs font-medium text-slate-400"
+              >
+                Tone
+              </label>
+              <input
+                id="edit-brief-tone"
+                type="text"
+                value={asStr(value.tone)}
+                onChange={(e) => setStr("tone", e.target.value)}
+                className="mt-1 w-full rounded-lg border border-borderSubtle bg-canvas px-3 py-2 text-sm text-white focus:border-accent"
+              />
+            </div>
+          </div>
+          <div>
+            <label
+              htmlFor="edit-brief-foundation"
+              className="block text-xs font-medium text-slate-400"
+            >
+              Narrative Foundation
+            </label>
+            <textarea
+              id="edit-brief-foundation"
+              rows={3}
+              value={asStr(value.narrativeFoundation)}
+              onChange={(e) => setStr("narrativeFoundation", e.target.value)}
+              className="mt-1 w-full rounded-lg border border-borderSubtle bg-canvas px-3 py-2 text-sm text-white focus:border-accent"
+            />
+          </div>
+          <div>
+            <label
+              htmlFor="edit-brief-setting"
+              className="block text-xs font-medium text-slate-400"
+            >
+              Setting Direction
+            </label>
+            <textarea
+              id="edit-brief-setting"
+              rows={2}
+              value={asStr(value.settingDirection)}
+              onChange={(e) => setStr("settingDirection", e.target.value)}
+              className="mt-1 w-full rounded-lg border border-borderSubtle bg-canvas px-3 py-2 text-sm text-white focus:border-accent"
+            />
+          </div>
+        </div>
+      )}
+
       <div>
         <label htmlFor="edit-change-note" className="block text-xs font-medium text-slate-400">
           Change Note (optional)
@@ -744,6 +921,8 @@ function ArtifactReadOnlyBody({
   universeId,
   storyArcId,
   episodeId,
+  creativeDecisions,
+  readinessEvaluation,
   isPlayingAudio,
   audioTick,
   onTogglePlay,
@@ -755,6 +934,8 @@ function ArtifactReadOnlyBody({
   universeId: string | null;
   storyArcId: string | null;
   episodeId: string | null;
+  creativeDecisions: CreativeDecision[];
+  readinessEvaluation: ConceptReadinessEvaluation | null;
   isPlayingAudio: boolean;
   audioTick: number;
   onTogglePlay: (draft: EpisodeDraftArtifact) => void;
@@ -767,6 +948,55 @@ function ArtifactReadOnlyBody({
       const c = artifact.content as unknown as StoryConceptArtifact;
       return (
         <div className="space-y-4">
+          {readinessEvaluation && (
+            <section
+              aria-label="Concept readiness assessment"
+              className={`rounded-xl border p-3.5 ${
+                readinessEvaluation.isReady
+                  ? "border-emerald-500/35 bg-emerald-950/30"
+                  : "border-amber-500/40 bg-amber-950/30"
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  {readinessEvaluation.isReady ? (
+                    <CheckCircleIcon className="h-4 w-4 text-emerald-300" />
+                  ) : (
+                    <AlertTriangleIcon className="h-4 w-4 text-amber-300" />
+                  )}
+                  <h3 className="text-xs font-semibold uppercase tracking-wider text-white">
+                    {readinessEvaluation.isReady
+                      ? "Concept Ready for Approval"
+                      : "Clarification Needed Before Approval"}
+                  </h3>
+                </div>
+                {readinessEvaluation.readinessScore !== undefined && (
+                  <span className="rounded bg-canvas px-2 py-0.5 font-mono text-[11px] text-slate-200">
+                    Readiness {readinessEvaluation.readinessScore}/100
+                  </span>
+                )}
+              </div>
+
+              {readinessEvaluation.blockingIssues.length > 0 && (
+                <ul className="mt-2 space-y-1 text-xs text-amber-200">
+                  {readinessEvaluation.blockingIssues.map((issue) => (
+                    <li key={`${issue.topic}-${issue.reason}`}>
+                      <strong>{issue.topic.replace(/_/g, " ")}:</strong> {issue.reason}
+                    </li>
+                  ))}
+                </ul>
+              )}
+
+              {readinessEvaluation.warnings.length > 0 && (
+                <ul className="mt-2 space-y-1 text-xs text-slate-300">
+                  {readinessEvaluation.warnings.map((w) => (
+                    <li key={w}>Note: {w}</li>
+                  ))}
+                </ul>
+              )}
+            </section>
+          )}
+
           <div className="rounded-xl border border-borderSubtle bg-canvas/70 p-4">
             <p className="text-xs font-semibold uppercase tracking-wider text-accent">Logline</p>
             <p className="mt-1 text-base font-medium text-white">{c.logline}</p>
@@ -774,7 +1004,7 @@ function ArtifactReadOnlyBody({
               <span className="rounded bg-surfaceElevated px-2 py-0.5">Genre: {c.genre}</span>
               <span className="rounded bg-surfaceElevated px-2 py-0.5">Tone: {c.tone}</span>
               <span className="rounded bg-surfaceElevated px-2 py-0.5">
-                Format: {c.targetFormat.replace("_", " ")} ({c.targetDurationMinutes}m)
+                Format: {c.targetFormat.replace(/_/g, " ")} ({c.targetDurationMinutes}m)
               </span>
               <span className="rounded bg-surfaceElevated px-2 py-0.5">
                 Rating: {c.contentBoundaries.ageRating}
@@ -785,7 +1015,101 @@ function ArtifactReadOnlyBody({
           <SectionBlock title="Setting Hook" text={c.settingHook} />
           <SectionBlock title="Protagonist" text={c.protagonistHook} />
           <SectionBlock title="Central Conflict" text={c.centralConflict} />
+          {c.centralMystery && <SectionBlock title="Central Mystery" text={c.centralMystery} />}
+          {c.stakes && <SectionBlock title="Stakes" text={c.stakes} />}
+          {c.narrativePotential && (
+            <SectionBlock title="Series Potential" text={c.narrativePotential} />
+          )}
           <SectionBlock title="Episode 1 Hook" text={c.episode1Hook} />
+
+          {creativeDecisions.length > 0 && <CreativeDecisionsSection decisions={creativeDecisions} />}
+        </div>
+      );
+    }
+
+    case "universe_creation_brief": {
+      const b = artifact.content as unknown as UniverseCreationBriefArtifact;
+      return (
+        <div className="space-y-4">
+          <section
+            aria-label="Universe build confirmation status"
+            className="rounded-xl border border-accent/40 bg-accent/10 p-4"
+          >
+            <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-accent">
+              <ShieldCheckIcon className="h-4 w-4" />
+              <span>Story Concept Approved — Awaiting Explicit Authorization</span>
+            </div>
+            <p className="mt-1.5 text-sm font-medium text-white">
+              {b.confirmationPrompt || "Are you ready for me to build this universe?"}
+            </p>
+            <p className="mt-1 text-xs text-slate-300">
+              No Universe generation workflow has started yet. Review these plan assumptions, refine
+              anything inline or in chat, or click Build this universe when ready.
+            </p>
+          </section>
+
+          <div className="rounded-xl border border-borderSubtle bg-canvas/70 p-4">
+            <p className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+              Working Universe Title
+            </p>
+            <p className="mt-1 text-base font-semibold text-white">{b.workingUniverseTitle}</p>
+            <div className="mt-2.5 flex flex-wrap gap-2 text-xs text-slate-300">
+              <span className="rounded bg-surfaceElevated px-2 py-0.5">Type: {b.universeType}</span>
+              <span className="rounded bg-surfaceElevated px-2 py-0.5">Genre: {b.genre}</span>
+              <span className="rounded bg-surfaceElevated px-2 py-0.5">Tone: {b.tone}</span>
+              <span className="rounded bg-surfaceElevated px-2 py-0.5">
+                Concept Rev {b.sourceConceptRevision}
+              </span>
+            </div>
+          </div>
+
+          <SectionBlock title="Narrative Foundation" text={b.narrativeFoundation} />
+          <SectionBlock title="Setting Direction" text={b.settingDirection} />
+
+          {b.worldCharacteristics.length > 0 && (
+            <BulletListSection title="World Characteristics" items={b.worldCharacteristics} />
+          )}
+          {b.importantWorldRulesOrAssumptions.length > 0 && (
+            <BulletListSection
+              title="Core Rules & Constraints"
+              items={b.importantWorldRulesOrAssumptions}
+            />
+          )}
+          {b.plannedCharacters.length > 0 && (
+            <section>
+              <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+                Planned Cast Roles ({b.plannedCharacters.length})
+              </h3>
+              <ul className="mt-1.5 space-y-2">
+                {b.plannedCharacters.map((ch) => (
+                  <li
+                    key={`${ch.role}-${ch.nameOrRole}`}
+                    className="rounded-lg border border-borderSubtle bg-canvas/60 p-3 text-xs"
+                  >
+                    <p className="font-semibold text-white">
+                      {ch.nameOrRole}{" "}
+                      <span className="font-normal text-slate-400">({ch.role})</span>
+                    </p>
+                    {ch.notes && <p className="mt-0.5 text-slate-300">{ch.notes}</p>}
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+          {b.relationshipsAndConflicts.length > 0 && (
+            <BulletListSection
+              title="Key Tensions & Conflicts"
+              items={b.relationshipsAndConflicts}
+            />
+          )}
+          {b.creativeDirection && (
+            <SectionBlock title="Creative Direction" text={b.creativeDirection} />
+          )}
+          {b.willEstablish.length > 0 && (
+            <BulletListSection title="What Universe Creation Will Build" items={b.willEstablish} />
+          )}
+          <SectionBlock title="Next Step" text={b.nextStepsSummary} />
+          {creativeDecisions.length > 0 && <CreativeDecisionsSection decisions={creativeDecisions} />}
         </div>
       );
     }
@@ -1024,7 +1348,7 @@ function ArtifactReadOnlyBody({
                 <HeadphonesIcon className="h-4 w-4 text-accent" />
                 <span className="text-xs font-semibold text-white">Audio Narration Preview</span>
                 <span className="rounded bg-surfaceElevated px-2 py-0.5 text-[11px] text-slate-300">
-                  {d.format.replace("_", " ")} · {d.durationMinutes} min
+                  {d.format.replace(/_/g, " ")} · {d.durationMinutes} min
                 </span>
               </div>
               <div className="flex items-center gap-2">
@@ -1162,6 +1486,56 @@ function SectionBlock({ title, text }: { title: string; text: string }) {
       <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">{title}</h3>
       <p className="mt-1 whitespace-pre-wrap leading-relaxed text-slate-200">{text}</p>
     </div>
+  );
+}
+
+function BulletListSection({ title, items }: { title: string; items: string[] }) {
+  return (
+    <section>
+      <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">{title}</h3>
+      <ul className="mt-1.5 list-disc space-y-1 pl-5 text-xs leading-relaxed text-slate-200">
+        {items.map((item) => (
+          <li key={item}>{item}</li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+function CreativeDecisionsSection({ decisions }: { decisions: CreativeDecision[] }) {
+  return (
+    <section
+      aria-label="Creative decisions and constraints"
+      className="rounded-xl border border-borderSubtle bg-canvas/50 p-3.5"
+    >
+      <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+        Creative Decisions &amp; Boundaries ({decisions.length})
+      </h3>
+      <ul className="mt-2 space-y-1.5">
+        {decisions.map((decision) => (
+          <li
+            key={decision.id}
+            className="flex flex-wrap items-start justify-between gap-2 rounded-lg border border-borderSubtle bg-surface/60 px-2.5 py-2 text-xs"
+          >
+            <div className="min-w-0 flex-1">
+              <span className="font-semibold text-white">{decision.topic.replace(/_/g, " ")}</span>
+              <p className="mt-0.5 text-slate-300">{decision.value}</p>
+            </div>
+            <span
+              className={`shrink-0 rounded px-2 py-0.5 text-[11px] font-medium ${
+                decision.status === "user_rejected"
+                  ? "border border-rose-500/40 bg-rose-950/60 text-rose-200"
+                  : decision.status === "user_approved" || decision.status === "user_established"
+                    ? "border border-emerald-500/40 bg-emerald-950/60 text-emerald-200"
+                    : "border border-borderSubtle bg-surfaceElevated text-slate-300"
+              }`}
+            >
+              {DECISION_STATUS_LABELS[decision.status]} (r{decision.revision})
+            </span>
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }
 

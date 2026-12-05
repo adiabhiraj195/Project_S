@@ -1,29 +1,28 @@
-import { randomUUID } from "node:crypto";
 import { Router } from "express";
 import { z } from "zod";
 import {
   approveCreationArtifactRequestSchema,
+  authorizeUniverseCreationRequestSchema,
   createCreationSessionRequestSchema,
   creationSessionModeSchema,
   creationSessionStatusSchema,
   patchCreationArtifactRequestSchema,
   reviseCreationArtifactRequestSchema,
   sendCreationMessageRequestSchema,
-  storyConceptArtifactSchema,
-  universeCreationInputSchema,
   uuidSchema,
   type CreationArtifactType,
   type CreationProgressEvent,
   type CreationStage,
-  type UniverseCreationInput,
 } from "@story-engine/contracts";
 import {
   CreationSessionService,
+  isExplicitUniverseAuthorizationText,
   isValidStageTransition,
   mergeCreativeBrief,
   toCreationArtifactDto,
   toCreationMessageDto,
   toCreationSessionDto,
+  toUniverseAuthorizationDto,
   type GenerationRunService,
   type UnitOfWork,
 } from "@story-engine/domain";
@@ -40,42 +39,6 @@ const listSessionsQuerySchema = z.object({
   universeId: uuidSchema.optional(),
   limit: z.coerce.number().int().min(1).max(100).default(30),
 });
-
-function buildSlugBase(name: string): string {
-  const cleaned = name
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 60);
-  return cleaned || "story-universe";
-}
-
-function compileUniverseInputFromConcept(
-  conceptContent: Record<string, unknown>,
-  brief: ReturnType<typeof mergeCreativeBrief>,
-  idempotencyKey: string,
-): UniverseCreationInput {
-  const concept = storyConceptArtifactSchema.parse(conceptContent);
-  const constraintsSuffix =
-    brief.userConstraints.length > 0
-      ? ` User constraints: ${brief.userConstraints.slice(0, 6).join("; ")}.`
-      : "";
-  return universeCreationInputSchema.parse({
-    name: concept.title,
-    concept:
-      `${concept.premise}\nSetting: ${concept.settingHook}\nProtagonist: ${concept.protagonistHook}\nCentral Conflict: ${concept.centralConflict}.${constraintsSuffix}`.slice(
-        0,
-        4900,
-      ),
-    genre: concept.genre || brief.genre || "Speculative Mystery",
-    subgenres: concept.subgenres.length > 0 ? concept.subgenres : brief.subgenres,
-    tone: concept.tone || brief.tone || "Atmospheric and suspenseful",
-    targetAudience: concept.targetAudience || brief.targetAudience || "Adult",
-    contentBoundaries: concept.contentBoundaries,
-    inspiration: brief.themes.length > 0 ? `Themes: ${brief.themes.join(", ")}` : undefined,
-    idempotencyKey,
-  });
-}
 
 async function dispatchTurnJob(
   jobDispatcher: JobDispatcher | undefined,
@@ -225,6 +188,7 @@ export function createCreationSessionsRouter(params: {
         sessionId,
         artifactId,
         body,
+        { sourceMode: "direct_user" },
       );
 
       res.status(200).json({
@@ -310,161 +274,79 @@ export function createCreationSessionsRouter(params: {
         return;
       }
 
+      if (resolution.approvalKind === "concept") {
+        const prepared = await creationSessionService.approveConceptAndPrepareBrief({
+          userId: user.id,
+          sessionId,
+          conceptArtifactId: artifact.id,
+          expectedRevision: body.expectedRevision,
+          ...(body.comment ? { comment: body.comment } : {}),
+        });
+
+        res.status(200).json({
+          data: {
+            session: toCreationSessionDto(prepared.session),
+            artifact: toCreationArtifactDto(prepared.briefArtifact),
+            nextStage: prepared.session.stage,
+            generationRunId: null,
+            approvalKind: resolution.approvalKind,
+          },
+        });
+        return;
+      }
+
       if (!params.jobDispatcher) {
         throw new InternalError("Generation job dispatcher is not configured.");
       }
 
-      if (resolution.approvalKind === "concept") {
-        const concept = storyConceptArtifactSchema.parse(artifact.content);
-        const idempotencyKey = `creation:${session.id}:universe:r${artifact.revision}`;
-        const universeInput = compileUniverseInputFromConcept(
-          artifact.content,
-          session.briefSummary,
-          idempotencyKey,
-        );
-
-        const txResult = await params.uow.runInTransaction(async (tx) => {
-          const fresh = await tx.creationSessions.findById(session.id);
-          if (!fresh) throw new NotFoundError("Creation session not found.");
-
-          const existingRun = await tx.generationRuns.findByIdempotencyKey(idempotencyKey);
-          if (existingRun) {
-            await tx.creationArtifacts.updateStatus(artifact.id, "approved", "Concept approved");
-            const nextSession = await tx.creationSessions.update(
-              fresh.id,
-              {
-                stage: "universe_building",
-                universeId: existingRun.universeId,
-                activeGenerationRunId: existingRun.id,
-              },
-              fresh.version,
-            );
-            return {
-              nextSession,
-              run: existingRun,
-              shouldEnqueue: existingRun.status === "queued",
-            };
-          }
-
-          const universe = await tx.universes.create({
-            ownerId: user.id,
-            name: concept.title,
-            slug: `${buildSlugBase(concept.title)}-${randomUUID().slice(0, 6)}`,
-            description: concept.logline,
-            premise: concept.premise,
-            genre: concept.genre,
-            subgenres: concept.subgenres,
-            tone: concept.tone,
-            targetAudience: concept.targetAudience,
-            contentBoundaries: concept.contentBoundaries,
-            worldOverview: concept.settingHook,
-            geographySummary: concept.settingHook,
-            historyAndTimeline: { summary: "Pending generation", eras: [] },
-            societyAndCulture: "Pending generation",
-            factions: [],
-            powerOrTechSystems: { overview: "Pending generation", limitations: [], costs: [] },
-            centralConflicts: [concept.centralConflict],
-            centralMysteries: [],
-            status: "draft",
-            currentVersion: 1,
-            isSample: false,
-          });
-
-          const run = await tx.generationRuns.create({
-            userId: user.id,
-            universeId: universe.id,
-            storyArcId: null,
-            episodeId: null,
-            workflowType: "universe",
-            status: "queued",
-            idempotencyKey,
-            currentNode: null,
-            input: universeInput,
-            result: null,
-            error: null,
-            threadId: `run-${randomUUID()}`,
-            checkpointRef: null,
-            promptVersion: "universe.v1",
-            modelMetadata: {},
-            usage: null,
-            startedAt: null,
-            completedAt: null,
-          });
-
-          await tx.creationArtifacts.updateStatus(
-            artifact.id,
-            "approved",
-            body.comment?.trim() || "Concept approved",
+      if (resolution.approvalKind === "universe_creation_authorize") {
+        if (!body.comment || !isExplicitUniverseAuthorizationText(body.comment)) {
+          throw new ConflictError(
+            "Explicit authorization via POST /creation-sessions/:sessionId/authorize-universe (or an explicit universe authorization statement) is required before building the universe.",
           );
-
-          const nextSession = await tx.creationSessions.update(
-            fresh.id,
-            {
-              title: concept.title,
-              universeId: universe.id,
-              stage: "universe_building",
-              activeGenerationRunId: run.id,
-              briefSummary: mergeCreativeBrief(fresh.briefSummary, {
-                titleHint: concept.title,
-                premise: concept.premise,
-                genre: concept.genre,
-                tone: concept.tone,
-                targetAudience: concept.targetAudience,
-                contentBoundaries: concept.contentBoundaries,
-                centralConflict: concept.centralConflict,
-                requestedFormat: concept.targetFormat,
-                requestedDurationMinutes: concept.targetDurationMinutes,
-              }),
-            },
-            fresh.version,
-          );
-
-          await tx.creationMessages.create({
-            sessionId: fresh.id,
-            role: "assistant",
-            messageType: "status",
-            content: `Concept approved for **${concept.title}**. Building your Universe Bible, rules, locations, and cast...`,
-            structuredPayload: { generationRunId: run.id, universeId: universe.id },
-          });
-
-          await tx.creationAnalytics.record({
-            sessionId: fresh.id,
-            userId: user.id,
-            eventName: "concept_approved",
-            stage: "concept_review",
-            artifactType: "story_concept",
-            metadata: { revision: artifact.revision },
-          });
-          await tx.creationAnalytics.record({
-            sessionId: fresh.id,
-            userId: user.id,
-            eventName: "universe_workflow_started",
-            stage: "universe_building",
-            metadata: { generationRunId: run.id, universeId: universe.id },
-          });
-
-          return { nextSession, run, shouldEnqueue: true };
+        }
+        const artifacts = await creationSessionService.listArtifacts(user.id, sessionId);
+        const conceptArtifact = artifacts.find((a) => a.artifactType === "story_concept");
+        if (!conceptArtifact) {
+          throw new NotFoundError("Story Concept artifact not found.");
+        }
+        const authResult = await creationSessionService.authorizeUniverseCreation({
+          userId: user.id,
+          sessionId,
+          expectedConceptRevision: conceptArtifact.revision,
+          expectedBriefRevision: artifact.revision,
+          explicitAuthorization: true,
+          authorizationMethod: "natural_language",
+          authorizationText: body.comment,
         });
 
-        if (txResult.shouldEnqueue) {
-          await params.jobDispatcher.enqueueGenerationJob(
+        if (authResult.shouldEnqueue) {
+          const dispatched = await params.jobDispatcher.enqueueGenerationJob(
             {
-              runId: txResult.run.id,
+              runId: authResult.run.id,
               userId: user.id,
               workflowType: "universe",
-              idempotencyKey: txResult.run.idempotencyKey,
+              idempotencyKey: authResult.run.idempotencyKey,
             },
             { jobName: "start" },
           );
+          if (authResult.authorization) {
+            await creationSessionService.recordUniverseDispatchJobId(
+              authResult.authorization.id,
+              dispatched.jobId,
+            );
+          }
         }
 
-        res.status(202).json({
+        res.status(authResult.deduplicated ? 200 : 202).json({
           data: {
-            session: toCreationSessionDto(txResult.nextSession),
+            session: toCreationSessionDto(authResult.session),
             artifact: toCreationArtifactDto(artifact),
-            nextStage: txResult.nextSession.stage,
-            generationRunId: txResult.run.id,
+            nextStage: authResult.session.stage,
+            generationRunId: authResult.run.id,
+            universeId: authResult.universeId,
             approvalKind: resolution.approvalKind,
+            deduplicated: authResult.deduplicated,
           },
         });
         return;
@@ -729,6 +611,7 @@ export function createCreationSessionsRouter(params: {
           }
           const stageArtifactMap: Partial<Record<CreationStage, CreationArtifactType>> = {
             concept_review: "story_concept",
+            universe_creation_confirmation: "universe_creation_brief",
             world_foundation_review: "world_foundation",
             character_review: "character_collection",
             universe_review: "universe_summary",
@@ -794,6 +677,61 @@ export function createCreationSessionsRouter(params: {
 
       res.status(messageResult.dto.jobEnqueued ? 202 : 200).json({
         data: messageResult.dto,
+      });
+    }),
+  );
+
+  router.post(
+    "/creation-sessions/:sessionId/authorize-universe",
+    params.authMiddleware.requireCsrf,
+    asyncHandler(async (req, res) => {
+      const { user } = getAuthContext(req);
+      const sessionId = parseUuidParam(req.params["sessionId"], "sessionId");
+      const body = parseWithSchema(authorizeUniverseCreationRequestSchema, req.body);
+
+      if (!params.jobDispatcher) {
+        throw new InternalError("Generation job dispatcher is not configured.");
+      }
+
+      const result = await creationSessionService.authorizeUniverseCreation({
+        userId: user.id,
+        sessionId,
+        expectedConceptRevision: body.expectedConceptRevision,
+        expectedBriefRevision: body.expectedBriefRevision,
+        explicitAuthorization: body.confirmBuild,
+        authorizationMethod: "button",
+        ...(body.comment ? { authorizationText: body.comment } : {}),
+        ...(body.idempotencyKey ? { idempotencyKey: body.idempotencyKey } : {}),
+      });
+
+      if (result.shouldEnqueue) {
+        const dispatched = await params.jobDispatcher.enqueueGenerationJob(
+          {
+            runId: result.run.id,
+            userId: user.id,
+            workflowType: "universe",
+            idempotencyKey: result.run.idempotencyKey,
+          },
+          { jobName: "start" },
+        );
+        if (result.authorization) {
+          await creationSessionService.recordUniverseDispatchJobId(
+            result.authorization.id,
+            dispatched.jobId,
+          );
+        }
+      }
+
+      res.status(result.deduplicated ? 200 : 202).json({
+        data: {
+          session: toCreationSessionDto(result.session),
+          authorization: result.authorization
+            ? toUniverseAuthorizationDto(result.authorization)
+            : null,
+          universeId: result.universeId,
+          generationRunId: result.run.id,
+          deduplicated: result.deduplicated,
+        },
       });
     }),
   );

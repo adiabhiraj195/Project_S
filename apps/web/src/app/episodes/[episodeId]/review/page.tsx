@@ -17,10 +17,17 @@ import {
   SparklesIcon,
 } from "../../../../components/Icons";
 import { SectionTabs, type SectionTabItem } from "../../../../components/SectionTabs";
-import { EpisodeStatusBadge } from "../../../../components/StatusBadge";
+import {
+  EpisodeStatusBadge,
+  VersionGenerationStatusBadge,
+  VersionReviewStatusBadge,
+} from "../../../../components/StatusBadge";
+import { GenerateAnotherFormatDialog } from "../../../../components/episode/GenerateAnotherFormatDialog";
 import { RejectDraftDialog } from "../../../../components/universe/RejectDraftDialog";
 import { ApiClientError, apiClient } from "../../../../lib/api-client";
+import { getEpisodeFormatLabel, getEpisodeFormatOptions } from "../../../../lib/episode-formats";
 import type {
+  CanonicalOutputFormat,
   CharacterDto,
   EpisodeDto,
   EpisodeVersionDto,
@@ -31,6 +38,24 @@ import type {
 type ReviewTab = "script" | "quality" | "proposals" | "versions";
 type ProposalBatchChoice = "approve" | "reject" | "hold";
 const VALID_REVIEW_TABS = new Set<ReviewTab>(["script", "quality", "proposals", "versions"]);
+const ACTIVE_CONVERSION_GEN_STATUSES = new Set([
+  "queued",
+  "generating",
+  "validating",
+  "evaluating",
+]);
+
+function resolveVersionFormat(ep: EpisodeDto, ver: EpisodeVersionDto): OutputFormat {
+  return ver.outputFormat ?? ver.structuredContent.outputFormat ?? ep.outputFormat ?? ep.format;
+}
+
+function isApprovedVersion(ep: EpisodeDto, ver: EpisodeVersionDto): boolean {
+  return (
+    ver.reviewStatus === "approved" ||
+    ver.isPublished ||
+    (ep.publishedVersionId === ver.id && (ep.status === "published" || ep.status === "approved"))
+  );
+}
 
 const DIMENSION_LABELS: Record<string, string> = {
   hookStrength: "Hook Strength",
@@ -55,9 +80,11 @@ function EpisodeReviewContent() {
   const episodeId = params.episodeId;
 
   const urlTab = searchParams.get("tab") as ReviewTab | null;
+  const urlVersionId = searchParams.get("versionId");
   const [tab, setTab] = useState<ReviewTab>(
     urlTab && VALID_REVIEW_TABS.has(urlTab) ? urlTab : "script",
   );
+  const [selectedVersionId, setSelectedVersionId] = useState<string | null>(urlVersionId);
 
   useEffect(() => {
     if (urlTab && VALID_REVIEW_TABS.has(urlTab) && urlTab !== tab) {
@@ -65,9 +92,33 @@ function EpisodeReviewContent() {
     }
   }, [urlTab, tab]);
 
+  useEffect(() => {
+    if (urlVersionId && urlVersionId !== selectedVersionId) {
+      setSelectedVersionId(urlVersionId);
+    }
+  }, [urlVersionId, selectedVersionId]);
+
+  const buildStudioUrl = (nextTab: ReviewTab, nextVersionId: string | null): string => {
+    const query = new URLSearchParams({ tab: nextTab });
+    if (nextVersionId) {
+      query.set("versionId", nextVersionId);
+    }
+    return `/episodes/${episodeId}/review?${query.toString()}`;
+  };
+
   const handleSelectTab = (nextTab: ReviewTab) => {
     setTab(nextTab);
-    router.replace(`/episodes/${episodeId}/review?tab=${nextTab}`, { scroll: false });
+    router.replace(buildStudioUrl(nextTab, selectedVersionId), { scroll: false });
+  };
+
+  const handleInspectVersion = (versionId: string | null, targetTab?: ReviewTab) => {
+    const nextTab = targetTab ?? tab;
+    setSelectedVersionId(versionId);
+    setEditingScript(false);
+    if (targetTab) {
+      setTab(nextTab);
+    }
+    router.replace(buildStudioUrl(nextTab, versionId), { scroll: false });
   };
 
   const [episode, setEpisode] = useState<EpisodeDto | null>(null);
@@ -86,7 +137,10 @@ function EpisodeReviewContent() {
   const [warningNotes, setWarningNotes] = useState<Record<string, string>>({});
   const [reviewComment, setReviewComment] = useState("");
   const [rejectOpen, setRejectOpen] = useState(false);
+  const [rejectTargetVersion, setRejectTargetVersion] = useState<EpisodeVersionDto | null>(null);
   const [expandedVersionId, setExpandedVersionId] = useState<string | null>(null);
+  const [formatDialogSourceVersion, setFormatDialogSourceVersion] =
+    useState<EpisodeVersionDto | null>(null);
 
   // Regenerate drawer
   const [regenOpen, setRegenOpen] = useState(false);
@@ -124,7 +178,7 @@ function EpisodeReviewContent() {
       setProposals(propList);
       setCharacters(charList);
       setRuns(runList.filter((r) => r.episodeId === episodeId));
-      setRegenFormat(ep.format);
+      setRegenFormat(ep.outputFormat ?? ep.format);
       setDraftTitle(ep.title);
       setDraftSynopsis(ep.synopsis);
 
@@ -158,20 +212,89 @@ function EpisodeReviewContent() {
     void loadStudio();
   }, [user, episodeId, loadStudio]);
 
-  const activeRun = useMemo(
+  const activeRuns = useMemo(
     () =>
-      runs.find(
+      runs.filter(
         (r) =>
-          r.workflowType === "episode" &&
+          (r.workflowType === "episode" || r.workflowType === "episode_format_conversion") &&
           (r.status === "queued" || r.status === "running" || r.status === "revising"),
-      ) ?? null,
+      ),
     [runs],
   );
 
+  const canonicalDraftVersion = useMemo(() => {
+    if (!episode || versions.length === 0) return null;
+    return (
+      versions.find((v) => v.version === episode.currentDraftVersion) ??
+      versions.find((v) => v.id === episode.publishedVersionId) ??
+      versions[0] ??
+      null
+    );
+  }, [episode, versions]);
+
   const currentVersion = useMemo(() => {
     if (!episode || versions.length === 0) return null;
-    return versions.find((v) => v.version === episode.currentDraftVersion) ?? versions[0] ?? null;
+    if (selectedVersionId) {
+      const explicit = versions.find((v) => v.id === selectedVersionId);
+      if (explicit) return explicit;
+    }
+    return canonicalDraftVersion;
+  }, [episode, versions, selectedVersionId, canonicalDraftVersion]);
+
+  const versionMap = useMemo(() => new Map(versions.map((v) => [v.id, v])), [versions]);
+
+  const episodeIsApproved = Boolean(
+    episode && (episode.status === "published" || episode.status === "approved"),
+  );
+
+  const canonicalApprovedVersion = useMemo(() => {
+    if (!episode || !episodeIsApproved || versions.length === 0) return null;
+    if (episode.publishedVersionId) {
+      const pub = versions.find((v) => v.id === episode.publishedVersionId);
+      if (pub) return pub;
+    }
+    return versions.find((v) => isApprovedVersion(episode, v)) ?? null;
+  }, [episode, episodeIsApproved, versions]);
+
+  const activeConversionTargetFormats = useMemo(() => {
+    const active = new Set<string>();
+    if (!episode) return active;
+    for (const ver of versions) {
+      if (ver.generationStatus && ACTIVE_CONVERSION_GEN_STATUSES.has(ver.generationStatus)) {
+        active.add(resolveVersionFormat(episode, ver));
+      }
+    }
+    for (const run of runs) {
+      if (
+        run.workflowType === "episode_format_conversion" &&
+        (run.status === "queued" || run.status === "running" || run.status === "revising")
+      ) {
+        const tf = run.input["targetFormat"];
+        if (typeof tf === "string") {
+          active.add(tf);
+        }
+      }
+    }
+    return active;
+  }, [episode, versions, runs]);
+
+  const approvedTargetFormats = useMemo(() => {
+    const approved = new Set<string>();
+    if (!episode) return approved;
+    for (const ver of versions) {
+      if (isApprovedVersion(episode, ver)) {
+        approved.add(resolveVersionFormat(episode, ver));
+      }
+    }
+    return approved;
   }, [episode, versions]);
+
+  const inspectedIsAlternate = Boolean(currentVersion?.sourceVersionId);
+  const inspectedIsApproved = Boolean(
+    episode && currentVersion && isApprovedVersion(episode, currentVersion),
+  );
+  const defaultConversionSource =
+    inspectedIsApproved && currentVersion ? currentVersion : canonicalApprovedVersion;
 
   const charNameMap = useMemo(() => new Map(characters.map((c) => [c.id, c.name])), [characters]);
 
@@ -179,6 +302,13 @@ function EpisodeReviewContent() {
     const findings = currentVersion?.continuityReport?.findings ?? [];
     return findings.filter((f) => f.severity === "blocker" && !f.acknowledgedAsIntentional);
   }, [currentVersion]);
+
+  const preservationBlockers = currentVersion?.storyPreservationReport?.blockerCount ?? 0;
+  const formatValidationBlockers =
+    currentVersion?.qualityEvaluation?.formatValidation &&
+    !currentVersion.qualityEvaluation.formatValidation.passed
+      ? currentVersion.qualityEvaluation.formatValidation.blockerCount
+      : 0;
 
   const handleBeatTextChange = (sceneIdx: number, beatIdx: number, nextValue: string) => {
     if (!editableStructured) return;
@@ -198,7 +328,11 @@ function EpisodeReviewContent() {
         }),
       };
     });
-    setEditableStructured({ ...editableStructured, scenes: nextScenes });
+    setEditableStructured({
+      ...editableStructured,
+      formatPayload: undefined,
+      scenes: nextScenes,
+    });
   };
 
   const handleSaveScript = async (e: SyntheticEvent<HTMLFormElement>) => {
@@ -306,6 +440,7 @@ function EpisodeReviewContent() {
     try {
       const dispatch = await apiClient.regenerateEpisode(episode.id, {
         format: regenFormat,
+        outputFormat: regenFormat,
         prompt: regenPrompt.trim() || episode.synopsis || episode.title,
         focusCharacterIds: [],
         contentConstraints: [],
@@ -315,6 +450,120 @@ function EpisodeReviewContent() {
       setBanner("Regeneration job queued — live status updates below.");
     } catch (err) {
       setError(err instanceof ApiClientError ? err.message : "Failed to queue regeneration.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleStartFormatConversion = async (params: {
+    targetFormat: CanonicalOutputFormat;
+    instructions?: string;
+  }) => {
+    if (!episode || !formatDialogSourceVersion) return;
+    setBusy(true);
+    setError(null);
+    setBanner(null);
+    try {
+      const dispatch = await apiClient.convertEpisodeFormat(episode.id, {
+        sourceVersionId: formatDialogSourceVersion.id,
+        targetFormat: params.targetFormat,
+        ...(params.instructions ? { instructions: params.instructions } : {}),
+      });
+      setRuns((prev) => [dispatch.run, ...prev.filter((r) => r.id !== dispatch.run.id)]);
+      setFormatDialogSourceVersion(null);
+      handleInspectVersion(dispatch.version.id, "versions");
+      setBanner(
+        `Queued ${getEpisodeFormatLabel(params.targetFormat)} conversion (v${dispatch.version.version}) from v${formatDialogSourceVersion.version}. Original canon remains untouched.`,
+      );
+      await loadStudio();
+    } catch (err) {
+      setError(
+        err instanceof ApiClientError
+          ? err.message
+          : "Failed to start alternate format conversion.",
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleApproveConvertedVersion = async (targetVersion: EpisodeVersionDto) => {
+    if (!episode) return;
+    setBusy(true);
+    setError(null);
+    setBanner(null);
+
+    const cleanNotes: Record<string, string> = {};
+    for (const [findingId, note] of Object.entries(warningNotes)) {
+      if (note.trim().length > 0) cleanNotes[findingId] = note.trim();
+    }
+
+    try {
+      const res = await apiClient.reviewEpisodeVersion(episode.id, targetVersion.id, {
+        decision: "approve",
+        intentionalWarningNotes: cleanNotes,
+        ...(reviewComment.trim() ? { comment: reviewComment.trim() } : {}),
+      });
+      setBanner(
+        `Approved alternate format version v${res.version.version} (${getEpisodeFormatLabel(
+          resolveVersionFormat(episode, res.version),
+        )}). Original published episode remains unchanged.`,
+      );
+      await loadStudio();
+    } catch (err) {
+      setError(
+        err instanceof ApiClientError ? err.message : "Failed to approve converted version.",
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRejectConvertedVersion = async (reason: string) => {
+    if (!episode || !rejectTargetVersion) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await apiClient.reviewEpisodeVersion(episode.id, rejectTargetVersion.id, {
+        decision: "reject",
+        intentionalWarningNotes: {},
+        ...(reason ? { comment: reason } : {}),
+      });
+      setRejectTargetVersion(null);
+      setBanner(
+        `Rejected alternate format version v${res.version.version}. Original approved episode remains unchanged.`,
+      );
+      await loadStudio();
+    } catch (err) {
+      setError(
+        err instanceof ApiClientError ? err.message : "Failed to reject converted version.",
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRegenerateConvertedVersion = async (targetVersion: EpisodeVersionDto) => {
+    if (!episode) return;
+    setBusy(true);
+    setError(null);
+    setBanner(null);
+    try {
+      const dispatch = await apiClient.regenerateEpisodeVersion(episode.id, targetVersion.id, {});
+      setRuns((prev) => [dispatch.run, ...prev.filter((r) => r.id !== dispatch.run.id)]);
+      handleInspectVersion(dispatch.version.id, "versions");
+      setBanner(
+        `Queued regenerated ${getEpisodeFormatLabel(
+          resolveVersionFormat(episode, dispatch.version),
+        )} version (v${dispatch.version.version}).`,
+      );
+      await loadStudio();
+    } catch (err) {
+      setError(
+        err instanceof ApiClientError
+          ? err.message
+          : "Failed to queue alternate format regeneration.",
+      );
     } finally {
       setBusy(false);
     }
@@ -410,7 +659,11 @@ function EpisodeReviewContent() {
       <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
         <Breadcrumbs items={breadcrumbItems} />
         <Link
-          href={`/episodes/${episode.id}`}
+          href={
+            selectedVersionId
+              ? `/episodes/${episode.id}?versionId=${encodeURIComponent(selectedVersionId)}`
+              : `/episodes/${episode.id}`
+          }
           className="rounded-lg border border-accent/40 bg-accent/10 px-3 py-1.5 text-xs font-semibold text-accent transition hover:bg-accent/20"
         >
           Open Reader &amp; Audio Player →
@@ -422,12 +675,29 @@ function EpisodeReviewContent() {
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2.5">
               <EpisodeStatusBadge status={episode.status} />
-              <span className="rounded-md border border-borderSubtle bg-surfaceElevated px-2 py-0.5 font-mono text-xs text-slate-300">
-                Draft v{episode.currentDraftVersion}
-              </span>
+              {currentVersion && (
+                <span className="rounded-md border border-borderSubtle bg-surfaceElevated px-2 py-0.5 font-mono text-xs text-slate-300">
+                  {inspectedIsAlternate
+                    ? `Converted v${currentVersion.version}`
+                    : `Draft v${currentVersion.version}`}
+                </span>
+              )}
+              {currentVersion?.generationStatus && inspectedIsAlternate && (
+                <VersionGenerationStatusBadge status={currentVersion.generationStatus} />
+              )}
+              {currentVersion && (
+                <VersionReviewStatusBadge
+                  status={currentVersion.reviewStatus}
+                  isPublished={currentVersion.isPublished}
+                />
+              )}
               <span className="text-xs text-slate-400">
-                {episode.format} · {episode.durationMinutes} min ({episode.narrationWordsPerMinute}{" "}
-                WPM)
+                {getEpisodeFormatLabel(
+                  currentVersion
+                    ? resolveVersionFormat(episode, currentVersion)
+                    : (episode.outputFormat ?? episode.format),
+                )}{" "}
+                · {episode.durationMinutes} min ({episode.narrationWordsPerMinute} WPM)
                 {currentVersion ? ` · ${currentVersion.narrationWordCount} spoken words` : ""}
               </span>
             </div>
@@ -438,47 +708,161 @@ function EpisodeReviewContent() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {currentVersion && episode.status !== "published" && (
-              <button
-                type="button"
-                disabled={busy || unresolvedBlockers.length > 0}
-                onClick={() => void handlePublish()}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-4 py-2 text-sm font-semibold text-slate-950 transition hover:bg-emerald-400 disabled:opacity-60"
-              >
-                <CheckCircleIcon className="h-4 w-4" />
-                <span>{busy ? "Publishing…" : "Approve & Publish Episode"}</span>
-              </button>
-            )}
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => setRegenOpen((prev) => !prev)}
-              className="rounded-lg border border-borderSubtle bg-surfaceElevated px-3 py-2 text-sm font-medium text-white transition hover:border-borderStrong"
-            >
-              Regenerate Draft
-            </button>
-            {episode.status !== "published" && currentVersion && (
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => setRejectOpen(true)}
-                className="rounded-lg border border-rose-500/50 bg-rose-950/40 px-3 py-2 text-sm font-medium text-rose-200 transition hover:bg-rose-950/70"
-              >
-                Reject Draft
-              </button>
+            {inspectedIsAlternate && currentVersion ? (
+              <>
+                {currentVersion.reviewStatus === "pending_review" &&
+                  (currentVersion.generationStatus ?? "completed") === "completed" && (
+                    <>
+                      <button
+                        type="button"
+                        disabled={
+                          busy ||
+                          preservationBlockers > 0 ||
+                          formatValidationBlockers > 0 ||
+                          unresolvedBlockers.length > 0
+                        }
+                        onClick={() => void handleApproveConvertedVersion(currentVersion)}
+                        data-testid="approve-converted-version-btn"
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-4 py-2 text-sm font-semibold text-slate-950 transition hover:bg-emerald-400 disabled:opacity-60"
+                      >
+                        <CheckCircleIcon className="h-4 w-4" />
+                        <span>{busy ? "Approving…" : "Approve Version"}</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => setRejectTargetVersion(currentVersion)}
+                        data-testid="reject-converted-version-btn"
+                        className="rounded-lg border border-rose-500/50 bg-rose-950/40 px-3 py-2 text-sm font-medium text-rose-200 transition hover:bg-rose-950/70"
+                      >
+                        Reject Version
+                      </button>
+                    </>
+                  )}
+                {!ACTIVE_CONVERSION_GEN_STATUSES.has(
+                  currentVersion.generationStatus ?? "completed",
+                ) &&
+                  currentVersion.reviewStatus !== "approved" &&
+                  !currentVersion.isPublished && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleRegenerateConvertedVersion(currentVersion)}
+                      data-testid="regenerate-converted-version-btn"
+                      className="rounded-lg border border-borderSubtle bg-surfaceElevated px-3 py-2 text-sm font-medium text-white transition hover:border-borderStrong"
+                    >
+                      Regenerate Format
+                    </button>
+                  )}
+                {episodeIsApproved && isApprovedVersion(episode, currentVersion) && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => setFormatDialogSourceVersion(currentVersion)}
+                    data-testid="generate-another-format-btn"
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-4 py-2 text-sm font-semibold text-slate-950 transition hover:bg-accentHover disabled:opacity-60"
+                  >
+                    <SparklesIcon className="h-4 w-4" />
+                    <span>Generate Another Format</span>
+                  </button>
+                )}
+              </>
+            ) : (
+              <>
+                {currentVersion &&
+                  episode.status !== "published" &&
+                  episode.status !== "approved" && (
+                    <button
+                      type="button"
+                      disabled={busy || unresolvedBlockers.length > 0}
+                      onClick={() => void handlePublish()}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-4 py-2 text-sm font-semibold text-slate-950 transition hover:bg-emerald-400 disabled:opacity-60"
+                    >
+                      <CheckCircleIcon className="h-4 w-4" />
+                      <span>{busy ? "Publishing…" : "Approve & Publish Episode"}</span>
+                    </button>
+                  )}
+                {episodeIsApproved && defaultConversionSource && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => setFormatDialogSourceVersion(defaultConversionSource)}
+                    data-testid="generate-another-format-btn"
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-4 py-2 text-sm font-semibold text-slate-950 transition hover:bg-accentHover disabled:opacity-60"
+                  >
+                    <SparklesIcon className="h-4 w-4" />
+                    <span>Generate Another Format</span>
+                  </button>
+                )}
+                {!episodeIsApproved && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => setRegenOpen((prev) => !prev)}
+                    className="rounded-lg border border-borderSubtle bg-surfaceElevated px-3 py-2 text-sm font-medium text-white transition hover:border-borderStrong"
+                  >
+                    Regenerate Draft
+                  </button>
+                )}
+                {episode.status !== "published" &&
+                  episode.status !== "approved" &&
+                  currentVersion && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => setRejectOpen(true)}
+                      className="rounded-lg border border-rose-500/50 bg-rose-950/40 px-3 py-2 text-sm font-medium text-rose-200 transition hover:bg-rose-950/70"
+                    >
+                      Reject Draft
+                    </button>
+                  )}
+              </>
             )}
           </div>
         </div>
 
-        {unresolvedBlockers.length > 0 && (
+        {inspectedIsAlternate && currentVersion && (
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/35 bg-amber-950/20 px-4 py-2.5 text-xs text-amber-100">
+            <span>
+              Viewing alternate{" "}
+              <strong className="font-semibold text-white">
+                {getEpisodeFormatLabel(resolveVersionFormat(episode, currentVersion))}
+              </strong>{" "}
+              version (v{currentVersion.version})
+              {(() => {
+                const sourceVer = currentVersion.sourceVersionId
+                  ? versionMap.get(currentVersion.sourceVersionId)
+                  : undefined;
+                if (!sourceVer) return "";
+                const srcFmt = currentVersion.sourceFormat ?? resolveVersionFormat(episode, sourceVer);
+                return ` converted from v${sourceVer.version} (${getEpisodeFormatLabel(srcFmt)})`;
+              })()}
+              . Reviewing this version does not alter the original approved episode.
+            </span>
+            {canonicalDraftVersion && (
+              <button
+                type="button"
+                onClick={() => handleInspectVersion(null)}
+                className="font-semibold text-accent hover:underline"
+              >
+                Switch to Original v{canonicalDraftVersion.version}
+              </button>
+            )}
+          </div>
+        )}
+
+        {(unresolvedBlockers.length > 0 ||
+          preservationBlockers > 0 ||
+          formatValidationBlockers > 0) && (
           <div
             role="alert"
             className="mt-4 flex items-start gap-2 rounded-lg border border-rose-500/50 bg-rose-950/50 p-3 text-xs text-rose-200"
           >
             <AlertTriangleIcon className="mt-0.5 h-4 w-4 shrink-0 text-rose-300" />
             <span>
-              Publish is blocked until {unresolvedBlockers.length} continuity blocker(s) are fixed
-              in the script or regenerated.
+              {inspectedIsAlternate
+                ? `Approval is blocked until blockers are resolved (${preservationBlockers} preservation, ${formatValidationBlockers} format, ${unresolvedBlockers.length} continuity). Regenerate this version if needed.`
+                : `Publish is blocked until ${unresolvedBlockers.length} continuity blocker(s) are fixed in the script or regenerated.`}
             </span>
           </div>
         )}
@@ -500,10 +884,11 @@ function EpisodeReviewContent() {
                   onChange={(e) => setRegenFormat(e.target.value as OutputFormat)}
                   className="mt-1 w-full rounded-lg border border-borderSubtle bg-surface px-3 py-1.5 text-sm text-white"
                 >
-                  <option value="audio_drama">Audio Drama</option>
-                  <option value="narration_script">Narration Script</option>
-                  <option value="screenplay">Screenplay</option>
-                  <option value="prose">Prose</option>
+                  {getEpisodeFormatOptions(regenFormat).map((option) => (
+                    <option key={option.id} value={option.id}>
+                      {option.displayName}
+                    </option>
+                  ))}
                 </select>
               </div>
               <div className="md:col-span-2">
@@ -559,18 +944,33 @@ function EpisodeReviewContent() {
         </div>
       )}
 
-      {activeRun && (
-        <div className="mt-4">
-          <GenerationRunTracker
-            runId={activeRun.id}
-            initialRun={activeRun}
-            onStatusChange={(next) => {
-              setRuns((prev) => [next, ...prev.filter((r) => r.id !== next.id)]);
-              if (next.status === "awaiting_review" || next.status === "approved") {
-                void loadStudio();
-              }
-            }}
-          />
+      {activeRuns.length > 0 && (
+        <div className="mt-4 space-y-3">
+          {activeRuns.map((run) => (
+            <GenerationRunTracker
+              key={run.id}
+              runId={run.id}
+              initialRun={run}
+              onStatusChange={(next) => {
+                setRuns((prev) => [next, ...prev.filter((r) => r.id !== next.id)]);
+                if (
+                  next.status === "awaiting_review" ||
+                  next.status === "approved" ||
+                  next.status === "failed" ||
+                  next.status === "rejected"
+                ) {
+                  if (
+                    next.workflowType === "episode_format_conversion" &&
+                    next.status === "awaiting_review" &&
+                    typeof next.input["targetVersionId"] === "string"
+                  ) {
+                    setSelectedVersionId(next.input["targetVersionId"]);
+                  }
+                  void loadStudio();
+                }
+              }}
+            />
+          ))}
         </div>
       )}
 
@@ -598,17 +998,43 @@ function EpisodeReviewContent() {
               <>
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <p className="text-xs text-slate-400">
-                    Showing Version v{currentVersion.version} · {currentVersion.wordCount} total
-                    words · {currentVersion.narrationWordCount} spoken narration words
+                    Showing Version v{currentVersion.version} ·{" "}
+                    {getEpisodeFormatLabel(resolveVersionFormat(episode, currentVersion))} ·{" "}
+                    {currentVersion.wordCount} total words · {currentVersion.narrationWordCount}{" "}
+                    spoken narration words
                   </p>
-                  <button
-                    type="button"
-                    onClick={() => setEditingScript((prev) => !prev)}
-                    className="rounded-lg border border-borderSubtle bg-surfaceElevated px-3 py-1.5 text-xs font-semibold text-accent hover:border-accent"
-                  >
-                    {editingScript ? "Close Script Editor" : "Edit Script & Beats"}
-                  </button>
+                  {!inspectedIsAlternate && !episodeIsApproved && (
+                    <button
+                      type="button"
+                      onClick={() => setEditingScript((prev) => !prev)}
+                      className="rounded-lg border border-borderSubtle bg-surfaceElevated px-3 py-1.5 text-xs font-semibold text-accent hover:border-accent"
+                    >
+                      {editingScript ? "Close Script Editor" : "Edit Script & Beats"}
+                    </button>
+                  )}
                 </div>
+
+                {currentVersion.structuredContent.formatPayload?.outputFormat ===
+                  "interactive_fiction" && (
+                  <div className="rounded-xl border border-indigo-400/30 bg-indigo-950/20 p-4 text-xs text-slate-200">
+                    <p className="font-semibold text-indigo-200">
+                      Interactive Fiction Canon Separation
+                    </p>
+                    {currentVersion.structuredContent.formatPayload.canonAnchors.length > 0 && (
+                      <ul className="mt-2 list-disc space-y-1 pl-5 text-slate-300">
+                        {currentVersion.structuredContent.formatPayload.canonAnchors.map(
+                          (anchor, idx) => (
+                            <li key={idx}>{anchor}</li>
+                          ),
+                        )}
+                      </ul>
+                    )}
+                    <p className="mt-2 text-slate-400">
+                      Canon continuation paths are marked separately from hypothetical alternative
+                      branches below and never mutate universe canon automatically.
+                    </p>
+                  </div>
+                )}
 
                 {editingScript && editableStructured ? (
                   <form onSubmit={(e) => void handleSaveScript(e)} className="space-y-4">
@@ -748,9 +1174,46 @@ function EpisodeReviewContent() {
                   {currentVersion.qualityEvaluation.wordCountAssessment.minimumWords}–
                   {currentVersion.qualityEvaluation.wordCountAssessment.maximumWords}) —{" "}
                   {currentVersion.qualityEvaluation.wordCountAssessment.withinTolerance
-                    ? "Within ±10% tolerance"
-                    : "Outside ±10% tolerance"}
+                    ? "Within budget tolerance"
+                    : "Outside budget tolerance"}
                 </div>
+
+                {currentVersion.qualityEvaluation.formatValidation && (
+                  <div className="rounded-xl border border-borderSubtle bg-canvas p-3.5 text-xs text-slate-300">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-semibold text-white">
+                        Format Validation (
+                        {getEpisodeFormatLabel(
+                          currentVersion.qualityEvaluation.formatValidation.format,
+                        )}
+                        )
+                      </span>
+                      <span
+                        className={`rounded-full px-2.5 py-0.5 font-semibold ${
+                          currentVersion.qualityEvaluation.formatValidation.passed
+                            ? "bg-emerald-950/60 text-emerald-300"
+                            : "bg-rose-950/60 text-rose-200"
+                        }`}
+                      >
+                        {currentVersion.qualityEvaluation.formatValidation.passed
+                          ? "✓ Format Compliant"
+                          : `✕ ${currentVersion.qualityEvaluation.formatValidation.blockerCount} Blocker(s)`}
+                      </span>
+                    </div>
+                    {currentVersion.qualityEvaluation.formatValidation.issues.length > 0 && (
+                      <ul className="mt-2 space-y-1 text-slate-300">
+                        {currentVersion.qualityEvaluation.formatValidation.issues.map((issue) => (
+                          <li key={issue.id}>
+                            <span className="font-mono uppercase text-slate-400">
+                              [{issue.severity}]
+                            </span>{" "}
+                            {issue.message}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                )}
 
                 <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
                   {Object.entries(currentVersion.qualityEvaluation.dimensionScores).map(
@@ -788,6 +1251,119 @@ function EpisodeReviewContent() {
             ) : (
               <p className="text-slate-400">No quality evaluation attached to this version.</p>
             )}
+
+            <section
+              aria-labelledby="story-preservation-heading"
+              className="space-y-3 border-t border-borderSubtle pt-5"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 id="story-preservation-heading" className="text-base font-semibold text-white">
+                  Story Preservation Audit
+                </h2>
+                {currentVersion?.storyPreservationReport && (
+                  <div className="flex items-center gap-2">
+                    <span className="rounded-lg border border-borderSubtle bg-canvas px-2.5 py-1 font-mono text-xs font-semibold text-accent">
+                      Preservation {currentVersion.storyPreservationReport.preservationScore.toFixed(1)} / 10
+                    </span>
+                    <span
+                      className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${
+                        currentVersion.storyPreservationReport.passed
+                          ? "bg-emerald-950/60 text-emerald-300"
+                          : "bg-rose-950/60 text-rose-200"
+                      }`}
+                    >
+                      {currentVersion.storyPreservationReport.passed
+                        ? "✓ Story Preserved"
+                        : `✕ ${currentVersion.storyPreservationReport.blockerCount} Critical Issue(s)`}
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              {!currentVersion?.storyPreservationReport ? (
+                <p className="text-xs text-slate-400">
+                  {inspectedIsAlternate
+                    ? "Story preservation report will populate once conversion validation completes."
+                    : "Canonical source episode version (no format conversion preservation diff required)."}
+                </p>
+              ) : (
+                <div className="space-y-3">
+                  <p className="rounded-xl border border-borderSubtle bg-canvas p-3.5 text-xs text-slate-300">
+                    {currentVersion.storyPreservationReport.summary}
+                  </p>
+                  {currentVersion.storyPreservationReport.findings.length === 0 ? (
+                    <p className="flex items-center gap-2 rounded-xl border border-emerald-500/30 bg-emerald-950/20 p-3.5 text-xs text-emerald-300">
+                      <CheckCircleIcon className="h-4 w-4" />
+                      <span>
+                        All story events, character motivations, revelations, and outcomes preserved.
+                      </span>
+                    </p>
+                  ) : (
+                    currentVersion.storyPreservationReport.findings.map((finding) => (
+                      <div
+                        key={finding.id}
+                        className={`rounded-xl border p-4 ${
+                          finding.severity === "blocker"
+                            ? "border-rose-500/50 bg-rose-950/30"
+                            : finding.severity === "warning"
+                              ? "border-amber-500/40 bg-amber-950/20"
+                              : "border-borderSubtle bg-canvas"
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <span className="font-semibold uppercase text-white">
+                            [{finding.severity}] {finding.category} ({finding.checkType})
+                          </span>
+                          {finding.targetLocationRef && (
+                            <span className="font-mono text-slate-400">
+                              {finding.targetLocationRef}
+                            </span>
+                          )}
+                        </div>
+                        <p className="mt-1.5 text-slate-200">{finding.message}</p>
+                        {finding.sourceReference && (
+                          <p className="mt-1 text-xs text-slate-400">
+                            Source: {finding.sourceReference}
+                          </p>
+                        )}
+                        {finding.recommendedFix && (
+                          <p className="mt-1 text-xs text-amber-200/90">
+                            Recommended: {finding.recommendedFix}
+                          </p>
+                        )}
+                        {finding.severity === "warning" && !finding.acknowledgedAsIntentional && (
+                          <div className="mt-2">
+                            <label
+                              htmlFor={`pres-note-${finding.id}`}
+                              className="block text-xs text-amber-200"
+                            >
+                              Adaptation Note (optional)
+                            </label>
+                            <input
+                              id={`pres-note-${finding.id}`}
+                              value={warningNotes[finding.id] ?? ""}
+                              onChange={(e) =>
+                                setWarningNotes((prev) => ({
+                                  ...prev,
+                                  [finding.id]: e.target.value,
+                                }))
+                              }
+                              placeholder="Explain intentional format adaptation..."
+                              className="mt-1 w-full rounded-lg border border-borderSubtle bg-surface px-3 py-1.5 text-xs text-white"
+                            />
+                          </div>
+                        )}
+                        {finding.acknowledgedAsIntentional && (
+                          <p className="mt-2 text-xs text-emerald-300">
+                            ✓ Acknowledged: {finding.intentionalNote ?? "Intentional"}
+                          </p>
+                        )}
+                      </div>
+                    ))
+                  )}
+                </div>
+              )}
+            </section>
 
             <section
               aria-labelledby="continuity-heading"
@@ -1078,44 +1654,156 @@ function EpisodeReviewContent() {
 
         {tab === "versions" && (
           <div className="space-y-3 text-sm">
-            <h2 className="text-base font-semibold text-white">
-              Episode Version History ({versions.length})
-            </h2>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-base font-semibold text-white">
+                Episode Versions &amp; Format Conversions ({versions.length})
+              </h2>
+              {episodeIsApproved && defaultConversionSource && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => setFormatDialogSourceVersion(defaultConversionSource)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-accent/40 bg-accent/10 px-3 py-1.5 text-xs font-semibold text-accent hover:bg-accent/20"
+                >
+                  <SparklesIcon className="h-3.5 w-3.5" />
+                  <span>Generate Another Format</span>
+                </button>
+              )}
+            </div>
             {versions.length === 0 ? (
               <p className="text-slate-400">No draft versions generated yet.</p>
             ) : (
               versions.map((ver) => {
                 const isOpen = expandedVersionId === ver.id;
+                const isInspected = currentVersion?.id === ver.id;
+                const verFormat = resolveVersionFormat(episode, ver);
+                const sourceVer = ver.sourceVersionId ? versionMap.get(ver.sourceVersionId) : null;
+                const verIsAlt = Boolean(ver.sourceVersionId);
+                const verGenStatus = ver.generationStatus ?? "completed";
+                const verIsActive = ACTIVE_CONVERSION_GEN_STATUSES.has(verGenStatus);
+                const verApproved = isApprovedVersion(episode, ver);
+                const verBlockers =
+                  (ver.storyPreservationReport?.blockerCount ?? 0) +
+                  (ver.qualityEvaluation?.formatValidation &&
+                  !ver.qualityEvaluation.formatValidation.passed
+                    ? ver.qualityEvaluation.formatValidation.blockerCount
+                    : 0) +
+                  (ver.continuityReport?.findings.filter(
+                    (f) => f.severity === "blocker" && !f.acknowledgedAsIntentional,
+                  ).length ?? 0);
+
                 return (
-                  <div key={ver.id} className="rounded-xl border border-borderSubtle bg-canvas p-4">
-                    <div className="flex flex-wrap items-center justify-between gap-3">
-                      <div>
+                  <div
+                    key={ver.id}
+                    data-testid={`episode-version-card-v${ver.version}`}
+                    className={`rounded-xl border p-4 ${
+                      isInspected
+                        ? "border-accent/60 bg-amber-950/10"
+                        : "border-borderSubtle bg-canvas"
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div className="space-y-1.5">
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="rounded bg-surfaceElevated px-2 py-0.5 font-mono text-xs font-semibold text-accent">
                             v{ver.version}
                           </span>
-                          {ver.isPublished && (
-                            <span className="rounded-full bg-emerald-950/60 px-2 py-0.5 text-xs font-semibold text-emerald-300">
-                              ✓ Published
+                          <span className="rounded-md border border-borderSubtle bg-surface px-2 py-0.5 text-xs font-medium text-white">
+                            {getEpisodeFormatLabel(verFormat)}
+                          </span>
+                          {verIsAlt && (
+                            <VersionGenerationStatusBadge status={verGenStatus} />
+                          )}
+                          <VersionReviewStatusBadge
+                            status={ver.reviewStatus}
+                            isPublished={ver.isPublished}
+                          />
+                          {isInspected && (
+                            <span className="rounded-full border border-accent/40 bg-accent/15 px-2 py-0.5 text-[11px] font-semibold text-accent">
+                              Inspecting
                             </span>
                           )}
-                          <span className="font-medium text-white">
-                            {ver.changeSummary ? ver.changeSummary : `Episode v${ver.version}`}
-                          </span>
                         </div>
-                        <p className="mt-1 text-xs text-slate-400">
+                        <p className="text-xs font-medium text-slate-200">
+                          {ver.changeSummary ? ver.changeSummary : `Episode v${ver.version}`}
+                        </p>
+                        <p className="text-xs text-slate-400">
+                          {verIsAlt
+                            ? `Derived from v${sourceVer?.version ?? "?"} (${getEpisodeFormatLabel(
+                                ver.sourceFormat ??
+                                  (sourceVer
+                                    ? resolveVersionFormat(episode, sourceVer)
+                                    : episode.format),
+                              )}) · `
+                            : "Original Episode Track · "}
                           {ver.narrationWordCount} spoken words ·{" "}
                           {new Date(ver.createdAt).toLocaleString()}
+                          {ver.qualityEvaluation
+                            ? ` · Quality ${ver.qualityEvaluation.overallScore.toFixed(1)}/10`
+                            : ""}
+                          {ver.storyPreservationReport
+                            ? ` · Preservation ${ver.storyPreservationReport.preservationScore.toFixed(1)}/10`
+                            : ""}
                         </p>
                       </div>
-                      <button
-                        type="button"
-                        aria-expanded={isOpen}
-                        onClick={() => setExpandedVersionId(isOpen ? null : ver.id)}
-                        className="rounded-lg border border-borderSubtle bg-surfaceElevated px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-borderStrong hover:text-white"
-                      >
-                        {isOpen ? "Hide Script" : "View Rendered Script"}
-                      </button>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => handleInspectVersion(ver.id, "script")}
+                          className="rounded-lg border border-borderSubtle bg-surfaceElevated px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-borderStrong hover:text-white"
+                        >
+                          Open / Review
+                        </button>
+                        <button
+                          type="button"
+                          aria-expanded={isOpen}
+                          onClick={() => setExpandedVersionId(isOpen ? null : ver.id)}
+                          className="rounded-lg border border-borderSubtle bg-surfaceElevated px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-borderStrong hover:text-white"
+                        >
+                          {isOpen ? "Hide Script" : "Preview Script"}
+                        </button>
+                        {verIsAlt && verGenStatus === "completed" && ver.reviewStatus === "pending_review" && (
+                          <>
+                            <button
+                              type="button"
+                              disabled={busy || verBlockers > 0}
+                              onClick={() => void handleApproveConvertedVersion(ver)}
+                              className="rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-60"
+                            >
+                              Approve
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => setRejectTargetVersion(ver)}
+                              className="rounded-lg border border-rose-500/50 bg-rose-950/40 px-3 py-1.5 text-xs font-semibold text-rose-200 hover:bg-rose-950/70"
+                            >
+                              Reject
+                            </button>
+                          </>
+                        )}
+                        {verIsAlt && !verIsActive && !verApproved && (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleRegenerateConvertedVersion(ver)}
+                            className="rounded-lg border border-borderSubtle bg-surfaceElevated px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-borderStrong"
+                          >
+                            Regenerate
+                          </button>
+                        )}
+                        {episodeIsApproved && verApproved && (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => setFormatDialogSourceVersion(ver)}
+                            className="rounded-lg border border-accent/40 bg-accent/10 px-3 py-1.5 text-xs font-semibold text-accent hover:bg-accent/20"
+                          >
+                            Generate Another Format
+                          </button>
+                        )}
+                      </div>
                     </div>
                     {isOpen && (
                       <pre className="mt-3 max-h-64 overflow-auto whitespace-pre-wrap rounded-lg border border-borderSubtle bg-surface p-3 font-mono text-xs text-slate-300">
@@ -1137,6 +1825,32 @@ function EpisodeReviewContent() {
         onClose={() => setRejectOpen(false)}
         onConfirm={handleRejectDraft}
       />
+
+      <RejectDraftDialog
+        open={Boolean(rejectTargetVersion)}
+        title={
+          rejectTargetVersion
+            ? `Reject ${getEpisodeFormatLabel(resolveVersionFormat(episode, rejectTargetVersion))} version v${rejectTargetVersion.version}?`
+            : "Reject alternate format version?"
+        }
+        submitting={busy}
+        onClose={() => setRejectTargetVersion(null)}
+        onConfirm={handleRejectConvertedVersion}
+      />
+
+      {formatDialogSourceVersion && (
+        <GenerateAnotherFormatDialog
+          open={Boolean(formatDialogSourceVersion)}
+          episodeTitle={episode.title}
+          sourceVersionNumber={formatDialogSourceVersion.version}
+          sourceFormat={resolveVersionFormat(episode, formatDialogSourceVersion)}
+          activeTargetFormats={activeConversionTargetFormats}
+          approvedTargetFormats={approvedTargetFormats}
+          submitting={busy}
+          onClose={() => setFormatDialogSourceVersion(null)}
+          onConfirm={handleStartFormatConversion}
+        />
+      )}
     </AppShell>
   );
 }

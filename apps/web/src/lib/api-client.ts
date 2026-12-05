@@ -1,8 +1,11 @@
 import type {
   ApproveCreationArtifactRequest,
+  AuthorizeUniverseCreationRequest,
+  ConvertEpisodeFormatRequest,
   CreateCharacterRequest,
   CreateCreationSessionRequest,
   CreateEpisodeRequest,
+  CreateEpisodeRequestInput,
   CreateLocationRequest,
   CreateRelationshipRequest,
   CreateStoryArcRequest,
@@ -12,9 +15,11 @@ import type {
   GenerateStoryArcRequest,
   LoginRequest,
   PatchCreationArtifactRequest,
+  RegenerateEpisodeVersionRequest,
   RegisterRequest,
   ReorderRoadmapRequest,
   ReviewActionRequest,
+  ReviewEpisodeVersionRequest,
   ReviseCreationArtifactRequest,
   SendCreationMessageRequest,
   UniverseCreationInput,
@@ -34,6 +39,7 @@ import type {
   AuthResponseDto,
   CharacterDto,
   CharacterRelationshipDto,
+  ConvertEpisodeFormatResponseDto,
   CreationArtifactDto,
   CreationMessageDto,
   CreationProgressEvent,
@@ -52,10 +58,12 @@ import type {
   PlotThreadDto,
   ProposedMemoryChangeDto,
   PublishEpisodeResultDto,
+  ReviewEpisodeVersionResponseDto,
   SendCreationMessageResponse,
   StoryArcDto,
   StoryArcVersionDto,
   TtsAudioStatusDto,
+  UniverseCreationAuthorization,
   UniverseDto,
   UniverseVersionDto,
   WorldRuleDto,
@@ -520,7 +528,10 @@ export class StoryEngineApiClient {
     return res.data;
   }
 
-  async createEpisode(universeId: string, input: CreateEpisodeRequest): Promise<EpisodeDto> {
+  async createEpisode(
+    universeId: string,
+    input: CreateEpisodeRequest | CreateEpisodeRequestInput,
+  ): Promise<EpisodeDto> {
     const res = await this.request<EpisodeDto>(`/universes/${universeId}/episodes`, {
       method: "POST",
       body: input,
@@ -592,6 +603,54 @@ export class StoryEngineApiClient {
   async getEpisodeVersion(episodeId: string, versionId: string): Promise<EpisodeVersionDto> {
     const res = await this.request<EpisodeVersionDto>(
       `/episodes/${episodeId}/versions/${versionId}`,
+    );
+    return res.data;
+  }
+
+  async convertEpisodeFormat(
+    episodeId: string,
+    input: ConvertEpisodeFormatRequest,
+    idempotencyKey?: string,
+  ): Promise<ConvertEpisodeFormatResponseDto> {
+    const res = await this.request<ConvertEpisodeFormatResponseDto>(
+      `/episodes/${episodeId}/versions/convert`,
+      {
+        method: "POST",
+        body: input,
+        ...(idempotencyKey ? { idempotencyKey } : {}),
+      },
+    );
+    return res.data;
+  }
+
+  async reviewEpisodeVersion(
+    episodeId: string,
+    versionId: string,
+    input: ReviewEpisodeVersionRequest,
+  ): Promise<ReviewEpisodeVersionResponseDto> {
+    const res = await this.request<ReviewEpisodeVersionResponseDto>(
+      `/episodes/${episodeId}/versions/${versionId}/review`,
+      {
+        method: "POST",
+        body: input,
+      },
+    );
+    return res.data;
+  }
+
+  async regenerateEpisodeVersion(
+    episodeId: string,
+    versionId: string,
+    input: RegenerateEpisodeVersionRequest = {},
+    idempotencyKey?: string,
+  ): Promise<ConvertEpisodeFormatResponseDto> {
+    const res = await this.request<ConvertEpisodeFormatResponseDto>(
+      `/episodes/${episodeId}/versions/${versionId}/regenerate`,
+      {
+        method: "POST",
+        body: input,
+        ...(idempotencyKey ? { idempotencyKey } : {}),
+      },
     );
     return res.data;
   }
@@ -806,6 +865,29 @@ export class StoryEngineApiClient {
       generationRunId: string | null;
       approvalKind: string;
     }>(`/creation-sessions/${sessionId}/artifacts/${artifactId}/approve`, {
+      method: "POST",
+      body: input,
+    });
+    return res.data;
+  }
+
+  async authorizeUniverseCreation(
+    sessionId: string,
+    input: AuthorizeUniverseCreationRequest,
+  ): Promise<{
+    session: CreationSessionDto;
+    authorization: UniverseCreationAuthorization | null;
+    universeId: string;
+    generationRunId: string;
+    deduplicated: boolean;
+  }> {
+    const res = await this.request<{
+      session: CreationSessionDto;
+      authorization: UniverseCreationAuthorization | null;
+      universeId: string;
+      generationRunId: string;
+      deduplicated: boolean;
+    }>(`/creation-sessions/${sessionId}/authorize-universe`, {
       method: "POST",
       body: input,
     });

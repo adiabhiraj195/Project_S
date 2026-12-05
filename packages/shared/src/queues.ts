@@ -7,7 +7,7 @@ export type SharedQueueName =
   | "outbox-processing"
   | "creation-orchestration";
 
-export type SharedWorkflowType = "universe" | "arc" | "episode";
+export type SharedWorkflowType = "universe" | "arc" | "episode" | "episode_format_conversion";
 
 export const QUEUE_NAMES: Record<
   "UNIVERSE" | "ARC" | "EPISODE" | "MEMORY" | "TTS" | "OUTBOX" | "CREATION",
@@ -29,12 +29,19 @@ export function queueNameForWorkflow(workflowType: SharedWorkflowType): SharedQu
     case "arc":
       return QUEUE_NAMES.ARC;
     case "episode":
+    case "episode_format_conversion":
       return QUEUE_NAMES.EPISODE;
   }
 }
 
-export function buildGenerationJobId(runId: string, action: "start" | "resume" = "start"): string {
-  return action === "start" ? `run-${runId}` : `run-${runId}-resume-${Date.now()}`;
+export function buildGenerationJobId(
+  runId: string,
+  action: "start" | "resume" | "convert" = "start",
+): string {
+  if (action === "resume") {
+    return `run-${runId}-resume-${Date.now()}`;
+  }
+  return `run-${runId}`;
 }
 
 export function buildCreationJobId(sessionId: string, messageId: string): string {

@@ -10,6 +10,10 @@ import { Breadcrumbs } from "../../../../../components/Breadcrumbs";
 import { GenerationRunTracker } from "../../../../../components/GenerationRunTracker";
 import { AlertTriangleIcon, HeadphonesIcon } from "../../../../../components/Icons";
 import { ApiClientError, apiClient } from "../../../../../lib/api-client";
+import {
+  getEpisodeFormatDescription,
+  getEpisodeFormatOptions,
+} from "../../../../../lib/episode-formats";
 import type {
   CharacterDto,
   EpisodeRoadmapItemDto,
@@ -174,6 +178,7 @@ function NewEpisodeContent() {
         synopsis: synopsis.trim() || prompt.trim().slice(0, 300),
         durationMinutes,
         format,
+        outputFormat: format,
       });
       setCreatedEpisodeId(created.id);
 
@@ -181,6 +186,7 @@ function NewEpisodeContent() {
         durationMinutes,
         narrationWordsPerMinute,
         format,
+        outputFormat: format,
         prompt: prompt.trim(),
         focusCharacterIds,
         endingPreference,
@@ -425,11 +431,15 @@ function NewEpisodeContent() {
                   onChange={(e) => setFormat(e.target.value as OutputFormat)}
                   className="mt-1.5 w-full rounded-lg border border-borderSubtle bg-canvas px-3.5 py-2 text-sm text-white"
                 >
-                  <option value="audio_drama">Audio Drama Script</option>
-                  <option value="narration_script">Audio Narration Script</option>
-                  <option value="screenplay">Screenplay</option>
-                  <option value="prose">Narrative Prose</option>
+                  {getEpisodeFormatOptions(format).map((option) => (
+                    <option key={option.id} value={option.id}>
+                      {option.displayName} — {option.description}
+                    </option>
+                  ))}
                 </select>
+                <p className="mt-1 text-xs text-slate-400">
+                  {getEpisodeFormatDescription(format)}
+                </p>
               </div>
             </div>
 

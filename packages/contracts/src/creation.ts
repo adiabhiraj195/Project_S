@@ -38,6 +38,7 @@ export const creationStageSchema = z.enum([
   "idea_capture",
   "concept_review",
   "concept_approval",
+  "universe_creation_confirmation",
   "universe_building",
   "world_foundation_review",
   "character_review",
@@ -69,6 +70,7 @@ export type CreationMessageType = z.infer<typeof creationMessageTypeSchema>;
 
 export const creationArtifactTypeSchema = z.enum([
   "story_concept",
+  "universe_creation_brief",
   "world_foundation",
   "character_collection",
   "relationship_overview",
@@ -96,9 +98,14 @@ export const userIntentSchema = z.enum([
   "answer_question",
   "delegate_to_ai",
   "request_change",
+  "give_feedback",
+  "revise_concept",
   "approve",
+  "authorize_universe_creation",
   "ask_question",
+  "request_explanation",
   "request_alternatives",
+  "explore_alternatives",
   "go_back",
   "pause",
   "resume",
@@ -110,7 +117,10 @@ export type UserIntent = z.infer<typeof userIntentSchema>;
 export const creationAnalyticsEventNameSchema = z.enum([
   "studio_session_started",
   "idea_submitted",
+  "concept_readiness_evaluated",
   "concept_approved",
+  "universe_brief_generated",
+  "universe_creation_authorized",
   "universe_workflow_started",
   "universe_approved",
   "arc_workflow_started",
@@ -125,6 +135,128 @@ export const creationAnalyticsEventNameSchema = z.enum([
 ]);
 export type CreationAnalyticsEventName = z.infer<typeof creationAnalyticsEventNameSchema>;
 
+export const creativeDecisionStatusSchema = z.enum([
+  "user_established",
+  "ai_proposed",
+  "user_approved",
+  "user_rejected",
+  "needs_clarification",
+]);
+export type CreativeDecisionStatus = z.infer<typeof creativeDecisionStatusSchema>;
+
+export const creativeDecisionOriginSchema = z.enum(["user", "ai", "system"]);
+export type CreativeDecisionOrigin = z.infer<typeof creativeDecisionOriginSchema>;
+
+export const creativeDecisionSchema = z.object({
+  id: nonEmptyStringSchema.max(120),
+  decisionKey: nonEmptyStringSchema.max(180),
+  topic: nonEmptyStringSchema.max(120),
+  value: nonEmptyStringSchema.max(2000),
+  status: creativeDecisionStatusSchema,
+  origin: creativeDecisionOriginSchema,
+  rationale: z.string().trim().max(1000).optional(),
+  relatedSections: z.array(nonEmptyStringSchema.max(120)).default([]),
+  revision: z.number().int().positive().default(1),
+  artifactType: creationArtifactTypeSchema.optional(),
+  artifactRevision: z.number().int().positive().optional(),
+  decidedAt: z.string(),
+  updatedAt: z.string(),
+});
+export type CreativeDecision = z.infer<typeof creativeDecisionSchema>;
+
+export const creativeDecisionUpdateSchema = z.object({
+  decisionKey: nonEmptyStringSchema.max(180).optional(),
+  topic: nonEmptyStringSchema.max(120),
+  value: nonEmptyStringSchema.max(2000),
+  status: creativeDecisionStatusSchema,
+  origin: creativeDecisionOriginSchema,
+  rationale: z.string().trim().max(1000).optional(),
+  relatedSections: z.array(nonEmptyStringSchema.max(120)).default([]),
+  artifactType: creationArtifactTypeSchema.optional(),
+  artifactRevision: z.number().int().positive().optional(),
+  allowOverrideRejected: z.boolean().optional(),
+});
+export type CreativeDecisionUpdate = z.infer<typeof creativeDecisionUpdateSchema>;
+
+export const directorActionSchema = z.enum([
+  "ask_question",
+  "develop_concept",
+  "revise_concept",
+  "present_concept_review",
+  "prepare_universe_brief",
+  "revise_universe_brief",
+  "request_universe_confirmation",
+  "start_universe_generation",
+  "handle_question",
+  "explore_alternatives",
+  "revise_active_artifact",
+  "approve_stage_artifact",
+  "go_back",
+  "pause",
+  "retry",
+  "direct_story",
+]);
+export type DirectorAction = z.infer<typeof directorActionSchema>;
+
+export const conceptReadinessIssueSchema = z.object({
+  topic: nonEmptyStringSchema.max(120),
+  reason: nonEmptyStringSchema.max(600),
+  questionOrRecommendation: z.string().trim().max(600).optional(),
+});
+export type ConceptReadinessIssue = z.infer<typeof conceptReadinessIssueSchema>;
+
+export const conceptReadinessEvaluationSchema = z.object({
+  isReady: z.boolean(),
+  readinessScore: z.number().min(0).max(100).optional(),
+  blockingIssues: z.array(conceptReadinessIssueSchema).default([]),
+  warnings: z.array(nonEmptyStringSchema.max(600)).default([]),
+  strengths: z.array(nonEmptyStringSchema.max(600)).default([]),
+  recommendedNextAction: directorActionSchema.default("present_concept_review"),
+  evaluatedAt: z.string().optional(),
+  conceptRevision: z.number().int().positive().optional(),
+});
+export type ConceptReadinessEvaluation = z.infer<typeof conceptReadinessEvaluationSchema>;
+
+export const creativeStateAssessmentSchema = z.object({
+  userGoal: z.string().trim().max(500),
+  feedbackTargetTopic: z.string().trim().max(120).optional(),
+  dependentSections: z.array(nonEmptyStringSchema.max(120)).default([]),
+  clarificationRequired: z.boolean().default(false),
+  stageAdvancementAllowed: z.boolean().default(false),
+  missingInformation: z.array(nonEmptyStringSchema.max(300)).default([]),
+  rejectedDirectionsDetected: z
+    .array(
+      z.object({
+        topic: nonEmptyStringSchema.max(120),
+        rejectedValue: nonEmptyStringSchema.max(500),
+        rationale: z.string().trim().max(500).optional(),
+      }),
+    )
+    .default([]),
+  establishedDecisionsDetected: z
+    .array(
+      z.object({
+        topic: nonEmptyStringSchema.max(120),
+        value: nonEmptyStringSchema.max(1000),
+        relatedSections: z.array(nonEmptyStringSchema.max(120)).default([]),
+        rationale: z.string().trim().max(500).optional(),
+      }),
+    )
+    .default([]),
+  recommendedAction: directorActionSchema,
+  reasoning: z.string().trim().max(1000),
+});
+export type CreativeStateAssessment = z.infer<typeof creativeStateAssessmentSchema>;
+
+export const sessionCreativeStateSchema = z.object({
+  schemaVersion: z.literal(1).default(1),
+  lastReadinessEvaluation: conceptReadinessEvaluationSchema.nullable().default(null),
+  lastAssessmentSummary: z.string().trim().max(1000).nullable().default(null),
+  approvedConceptRevision: z.number().int().positive().nullable().default(null),
+  activeUniverseBriefRevision: z.number().int().positive().nullable().default(null),
+});
+export type SessionCreativeState = z.infer<typeof sessionCreativeStateSchema>;
+
 export const creativeBriefAcceptedDecisionSchema = z.object({
   field: nonEmptyStringSchema.max(120),
   value: nonEmptyStringSchema.max(2000),
@@ -135,11 +267,13 @@ export type CreativeBriefAcceptedDecision = z.infer<typeof creativeBriefAccepted
 
 export const creativeBriefSchema = z.object({
   schemaVersion: z.literal(1).default(1),
+  workingTitle: z.string().trim().max(160).optional(),
   titleHint: z.string().trim().max(160).optional(),
   premise: z.string().trim().max(5000).default(""),
   genre: z.string().trim().max(100).default(""),
   subgenres: z.array(nonEmptyStringSchema.max(80)).max(10).default([]),
   tone: z.string().trim().max(300).default(""),
+  narrativeHook: z.string().trim().max(2000).default(""),
   targetAudience: z.string().trim().max(200).default("General / Young Adult & Adult"),
   contentBoundaries: contentBoundariesSchema.default({
     ageRating: "PG-13",
@@ -149,6 +283,8 @@ export const creativeBriefSchema = z.object({
   protagonistConcept: z.string().trim().max(2000).default(""),
   antagonistConcept: z.string().trim().max(2000).default(""),
   centralConflict: z.string().trim().max(2000).default(""),
+  centralMystery: z.string().trim().max(2000).default(""),
+  stakes: z.string().trim().max(2000).default(""),
   themes: z.array(nonEmptyStringSchema.max(160)).max(12).default([]),
   requestedFormat: outputFormatSchema.default("audio_drama"),
   requestedDurationMinutes: z.number().int().min(1).max(60).default(7),
@@ -173,6 +309,9 @@ export const storyConceptArtifactSchema = z.object({
   settingHook: nonEmptyStringSchema.max(2000),
   protagonistHook: nonEmptyStringSchema.max(2000),
   centralConflict: nonEmptyStringSchema.max(2000),
+  centralMystery: z.string().trim().max(2000).optional(),
+  stakes: z.string().trim().max(2000).optional(),
+  narrativePotential: z.string().trim().max(2000).optional(),
   episode1Hook: nonEmptyStringSchema.max(1500),
   themes: z.array(nonEmptyStringSchema.max(160)).default([]),
   targetFormat: outputFormatSchema.default("audio_drama"),
@@ -180,6 +319,68 @@ export const storyConceptArtifactSchema = z.object({
   notes: z.string().trim().max(2000).optional(),
 });
 export type StoryConceptArtifact = z.infer<typeof storyConceptArtifactSchema>;
+
+export const universeCreationBriefCharacterPlanSchema = z.object({
+  nameOrRole: nonEmptyStringSchema.max(300),
+  role: nonEmptyStringSchema.max(300),
+  notes: z.string().trim().max(2000).optional(),
+});
+export type UniverseCreationBriefCharacterPlan = z.infer<
+  typeof universeCreationBriefCharacterPlanSchema
+>;
+
+export const universeCreationBriefArtifactSchema = z.object({
+  sourceConceptArtifactId: uuidSchema,
+  sourceConceptRevision: z.number().int().positive(),
+  workingUniverseTitle: nonEmptyStringSchema.max(160),
+  universeType: nonEmptyStringSchema.max(240),
+  genre: nonEmptyStringSchema.max(100),
+  tone: nonEmptyStringSchema.max(300),
+  settingDirection: nonEmptyStringSchema.max(2500),
+  worldCharacteristics: z.array(nonEmptyStringSchema.max(1000)).default([]),
+  importantWorldRulesOrAssumptions: z.array(nonEmptyStringSchema.max(1000)).default([]),
+  plannedCharacters: z.array(universeCreationBriefCharacterPlanSchema).default([]),
+  relationshipsAndConflicts: z.array(nonEmptyStringSchema.max(1500)).default([]),
+  narrativeFoundation: nonEmptyStringSchema.max(5000),
+  creativeDirection: nonEmptyStringSchema.max(3000),
+  willEstablish: z.array(nonEmptyStringSchema.max(500)).min(1),
+  nextStepsSummary: nonEmptyStringSchema.max(1200),
+  confirmationPrompt: z
+    .string()
+    .trim()
+    .max(500)
+    .default("Are you ready for me to build this universe?"),
+});
+export type UniverseCreationBriefArtifact = z.infer<typeof universeCreationBriefArtifactSchema>;
+
+export const universeCreationAuthorizationSchema = z.object({
+  id: uuidSchema,
+  sessionId: uuidSchema,
+  userId: uuidSchema,
+  conceptArtifactId: uuidSchema,
+  conceptRevision: z.number().int().positive(),
+  briefArtifactId: uuidSchema,
+  briefRevision: z.number().int().positive(),
+  authorizationMethod: z.enum(["button", "natural_language"]),
+  authorizationText: z.string().trim().max(1000).nullable().optional(),
+  idempotencyKey: nonEmptyStringSchema.max(256),
+  universeId: uuidSchema.nullable().optional(),
+  generationRunId: uuidSchema.nullable().optional(),
+  jobId: z.string().trim().max(256).nullable().optional(),
+  authorizedAt: z.string(),
+});
+export type UniverseCreationAuthorization = z.infer<typeof universeCreationAuthorizationSchema>;
+
+export const authorizeUniverseCreationRequestSchema = z.object({
+  expectedConceptRevision: z.number().int().positive(),
+  expectedBriefRevision: z.number().int().positive(),
+  confirmBuild: z.literal(true),
+  idempotencyKey: z.string().trim().min(1).max(128).optional(),
+  comment: z.string().trim().max(1000).optional(),
+});
+export type AuthorizeUniverseCreationRequest = z.infer<
+  typeof authorizeUniverseCreationRequestSchema
+>;
 
 export const worldFoundationArtifactSchema = z.object({
   name: nonEmptyStringSchema.max(160),
@@ -380,6 +581,7 @@ export const creationSessionDtoSchema = z.object({
   stage: creationStageSchema,
   title: nonEmptyStringSchema.max(200),
   briefSummary: creativeBriefSchema,
+  creativeState: sessionCreativeStateSchema.optional(),
   activeArtifactId: uuidSchema.nullable(),
   activeGenerationRunId: uuidSchema.nullable(),
   version: z.number().int().positive(),
@@ -452,6 +654,9 @@ export const creationSessionDetailSchema = z.object({
   activeArtifact: creationArtifactDtoSchema.nullable(),
   artifacts: z.array(creationArtifactDtoSchema),
   recentMessages: z.array(creationMessageDtoSchema),
+  creativeDecisions: z.array(creativeDecisionSchema).default([]),
+  readinessEvaluation: conceptReadinessEvaluationSchema.nullable().default(null),
+  universeAuthorization: universeCreationAuthorizationSchema.nullable().default(null),
   progress: creationProgressEventSchema,
   analytics: creationAnalyticsSummarySchema,
 });

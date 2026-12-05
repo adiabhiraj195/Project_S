@@ -1,4 +1,4 @@
-import type { ContinuityReport } from "@story-engine/contracts";
+import type { ContinuityReport, OutputFormat } from "@story-engine/contracts";
 import type {
   EpisodeEntity,
   EpisodeRepository,
@@ -7,10 +7,12 @@ import type {
   PaginationParams,
   PlaybackProgressEntity,
 } from "@story-engine/domain";
-import type { Episode, EpisodeVersion, PlaybackProgress } from "../client.js";
+import { Prisma, type Episode, type EpisodeVersion, type PlaybackProgress } from "../client.js";
 import {
+  asRecord,
   parseContinuityReport,
   parseQualityEvaluation,
+  parseStoryPreservationReport,
   parseStructuredEpisode,
   toInputJson,
   type DbClient,
@@ -28,6 +30,7 @@ function mapEpisode(row: Episode): EpisodeEntity {
     durationMinutes: row.durationMinutes,
     narrationWordsPerMinute: row.narrationWordsPerMinute,
     format: row.format,
+    outputFormat: row.format,
     status: row.status,
     currentDraftVersion: row.currentDraftVersion,
     publishedVersionId: row.publishedVersionId,
@@ -36,21 +39,37 @@ function mapEpisode(row: Episode): EpisodeEntity {
   };
 }
 
-function mapEpisodeVersion(row: EpisodeVersion, fallbackTitle: string): EpisodeVersionEntity {
+function mapEpisodeVersion(
+  row: EpisodeVersion,
+  fallbackTitle: string,
+): EpisodeVersionEntity {
+  const effectiveFormat = row.outputFormat;
+  const structured = parseStructuredEpisode(row.structuredContent, fallbackTitle, effectiveFormat);
   return {
     id: row.id,
     episodeId: row.episodeId,
     version: row.version,
-    structuredContent: parseStructuredEpisode(row.structuredContent, fallbackTitle, "audio_drama"),
+    outputFormat: effectiveFormat,
+    sourceVersionId: row.sourceVersionId,
+    sourceFormat: row.sourceFormat,
+    structuredContent: structured,
     renderedContent: row.renderedContent,
     wordCount: row.wordCount,
     narrationWordCount: row.narrationWordCount,
     generationRunId: row.generationRunId,
+    generationStatus: row.generationStatus,
+    reviewStatus:
+      row.isPublished && row.reviewStatus === "pending_review" ? "approved" : row.reviewStatus,
     qualityEvaluation: parseQualityEvaluation(row.qualityEvaluation),
     continuityReport: parseContinuityReport(row.continuityReport),
+    storyPreservationReport: parseStoryPreservationReport(row.storyPreservationReport),
     isPublished: row.isPublished,
     createdBy: row.createdBy,
+    approvedBy: row.approvedBy,
+    approvedAt: row.approvedAt,
+    reviewComment: row.reviewComment,
     changeSummary: row.changeSummary,
+    generationMetadata: asRecord(row.generationMetadata),
     createdAt: row.createdAt,
   };
 }
@@ -173,33 +192,152 @@ export class PrismaEpisodeRepository implements EpisodeRepository {
   async createVersion(
     input: Omit<EpisodeVersionEntity, "id" | "createdAt"> & { id?: string },
   ): Promise<EpisodeVersionEntity> {
+    const resolvedOutputFormat =
+      input.outputFormat ??
+      input.structuredContent.outputFormat ??
+      input.structuredContent.format;
+    const resolvedReviewStatus =
+      input.reviewStatus ?? (input.isPublished ? "approved" : "pending_review");
+    const resolvedApprovedAt =
+      input.approvedAt !== undefined
+        ? input.approvedAt
+        : input.isPublished
+          ? new Date()
+          : null;
+
     const row = await this.db.episodeVersion.create({
       data: {
         ...(input.id ? { id: input.id } : {}),
         episodeId: input.episodeId,
         version: input.version,
+        outputFormat: resolvedOutputFormat,
+        ...(input.sourceVersionId !== undefined ? { sourceVersionId: input.sourceVersionId } : {}),
+        ...(input.sourceFormat !== undefined ? { sourceFormat: input.sourceFormat } : {}),
         structuredContent: toInputJson(input.structuredContent),
         renderedContent: input.renderedContent,
         wordCount: input.wordCount,
         narrationWordCount: input.narrationWordCount,
         generationRunId: input.generationRunId,
+        generationStatus: input.generationStatus ?? "completed",
+        reviewStatus: resolvedReviewStatus,
         ...(input.qualityEvaluation
           ? { qualityEvaluation: toInputJson(input.qualityEvaluation) }
           : {}),
         ...(input.continuityReport
           ? { continuityReport: toInputJson(input.continuityReport) }
           : {}),
+        ...(input.storyPreservationReport
+          ? { storyPreservationReport: toInputJson(input.storyPreservationReport) }
+          : {}),
         isPublished: input.isPublished,
         createdBy: input.createdBy,
+        ...(input.approvedBy !== undefined ? { approvedBy: input.approvedBy } : {}),
+        approvedAt: resolvedApprovedAt,
+        ...(input.reviewComment !== undefined ? { reviewComment: input.reviewComment } : {}),
         changeSummary: input.changeSummary,
+        ...(input.generationMetadata !== undefined
+          ? { generationMetadata: toInputJson(input.generationMetadata) }
+          : {}),
       },
     });
     return mapEpisodeVersion(row, input.structuredContent.episodeTitle);
   }
 
+  async updateVersion(
+    versionId: string,
+    data: Partial<Omit<EpisodeVersionEntity, "id" | "episodeId" | "version" | "createdAt">>,
+  ): Promise<EpisodeVersionEntity> {
+    const row = await this.db.episodeVersion.update({
+      where: { id: versionId },
+      data: {
+        ...(data.outputFormat !== undefined ? { outputFormat: data.outputFormat } : {}),
+        ...(data.sourceVersionId !== undefined ? { sourceVersionId: data.sourceVersionId } : {}),
+        ...(data.sourceFormat !== undefined ? { sourceFormat: data.sourceFormat } : {}),
+        ...(data.structuredContent !== undefined
+          ? { structuredContent: toInputJson(data.structuredContent) }
+          : {}),
+        ...(data.renderedContent !== undefined ? { renderedContent: data.renderedContent } : {}),
+        ...(data.wordCount !== undefined ? { wordCount: data.wordCount } : {}),
+        ...(data.narrationWordCount !== undefined
+          ? { narrationWordCount: data.narrationWordCount }
+          : {}),
+        ...(data.generationRunId !== undefined ? { generationRunId: data.generationRunId } : {}),
+        ...(data.generationStatus !== undefined
+          ? { generationStatus: data.generationStatus }
+          : {}),
+        ...(data.reviewStatus !== undefined ? { reviewStatus: data.reviewStatus } : {}),
+        ...(data.qualityEvaluation !== undefined
+          ? {
+              qualityEvaluation:
+                data.qualityEvaluation === null
+                  ? Prisma.DbNull
+                  : toInputJson(data.qualityEvaluation),
+            }
+          : {}),
+        ...(data.continuityReport !== undefined
+          ? {
+              continuityReport:
+                data.continuityReport === null
+                  ? Prisma.DbNull
+                  : toInputJson(data.continuityReport),
+            }
+          : {}),
+        ...(data.storyPreservationReport !== undefined
+          ? {
+              storyPreservationReport:
+                data.storyPreservationReport === null
+                  ? Prisma.DbNull
+                  : toInputJson(data.storyPreservationReport),
+            }
+          : {}),
+        ...(data.isPublished !== undefined ? { isPublished: data.isPublished } : {}),
+        ...(data.approvedBy !== undefined ? { approvedBy: data.approvedBy } : {}),
+        ...(data.approvedAt !== undefined ? { approvedAt: data.approvedAt } : {}),
+        ...(data.reviewComment !== undefined ? { reviewComment: data.reviewComment } : {}),
+        ...(data.changeSummary !== undefined ? { changeSummary: data.changeSummary } : {}),
+        ...(data.generationMetadata !== undefined
+          ? { generationMetadata: toInputJson(data.generationMetadata) }
+          : {}),
+      },
+      include: { episode: { select: { title: true, format: true } } },
+    });
+    return mapEpisodeVersion(row, row.episode.title);
+  }
+
+  async findActiveConversionVersion(
+    episodeId: string,
+    targetFormat: OutputFormat,
+  ): Promise<EpisodeVersionEntity | null> {
+    const row = await this.db.episodeVersion.findFirst({
+      where: {
+        episodeId,
+        outputFormat: targetFormat,
+        sourceVersionId: { not: null },
+        generationStatus: { in: ["queued", "generating", "validating", "evaluating"] },
+      },
+      orderBy: { createdAt: "desc" },
+      include: { episode: { select: { title: true, format: true } } },
+    });
+    return row ? mapEpisodeVersion(row, row.episode.title) : null;
+  }
+
+  async allocateNextVersionNumber(episodeId: string): Promise<number> {
+    await this.db.$executeRaw(
+      Prisma.sql`SELECT "id" FROM "episodes" WHERE "id" = ${episodeId}::uuid FOR UPDATE`,
+    );
+    const agg = await this.db.episodeVersion.aggregate({
+      where: { episodeId },
+      _max: { version: true },
+    });
+    return (agg._max.version ?? 0) + 1;
+  }
+
   async findVersionById(versionId: string): Promise<EpisodeVersionEntity | null> {
-    const row = await this.db.episodeVersion.findUnique({ where: { id: versionId } });
-    return row ? mapEpisodeVersion(row, "Episode") : null;
+    const row = await this.db.episodeVersion.findUnique({
+      where: { id: versionId },
+      include: { episode: { select: { title: true, format: true } } },
+    });
+    return row ? mapEpisodeVersion(row, row.episode.title) : null;
   }
 
   async findVersionByNumber(
@@ -208,16 +346,18 @@ export class PrismaEpisodeRepository implements EpisodeRepository {
   ): Promise<EpisodeVersionEntity | null> {
     const row = await this.db.episodeVersion.findUnique({
       where: { episodeId_version: { episodeId, version } },
+      include: { episode: { select: { title: true, format: true } } },
     });
-    return row ? mapEpisodeVersion(row, "Episode") : null;
+    return row ? mapEpisodeVersion(row, row.episode.title) : null;
   }
 
   async listVersions(episodeId: string): Promise<EpisodeVersionEntity[]> {
     const rows = await this.db.episodeVersion.findMany({
       where: { episodeId },
       orderBy: { version: "desc" },
+      include: { episode: { select: { title: true, format: true } } },
     });
-    return rows.map((row) => mapEpisodeVersion(row, "Episode"));
+    return rows.map((row) => mapEpisodeVersion(row, row.episode.title));
   }
 
   async markVersionPublished(
@@ -228,12 +368,16 @@ export class PrismaEpisodeRepository implements EpisodeRepository {
       where: { id: versionId },
       data: {
         isPublished: true,
+        reviewStatus: "approved",
+        generationStatus: "completed",
+        approvedAt: new Date(),
         ...(continuityReport !== undefined
           ? { continuityReport: toInputJson(continuityReport ?? {}) }
           : {}),
       },
+      include: { episode: { select: { title: true, format: true } } },
     });
-    return mapEpisodeVersion(row, "Episode");
+    return mapEpisodeVersion(row, row.episode.title);
   }
 
   async getPlaybackProgress(

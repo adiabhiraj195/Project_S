@@ -24,6 +24,7 @@ import { ComposerBar } from "./ComposerBar";
 
 const MILESTONE_STEPS = [
   { id: "concept", label: "Concept" },
+  { id: "confirm_universe", label: "Confirm Build" },
   { id: "universe", label: "Universe" },
   { id: "arc", label: "Story Arc" },
   { id: "episode", label: "Episode 1" },
@@ -33,6 +34,9 @@ function activeMilestoneIndex(stage: CreationStage): number {
   if (stage === "idea_capture" || stage === "concept_review" || stage === "concept_approval") {
     return 0;
   }
+  if (stage === "universe_creation_confirmation") {
+    return 1;
+  }
   if (
     stage === "universe_building" ||
     stage === "world_foundation_review" ||
@@ -40,12 +44,12 @@ function activeMilestoneIndex(stage: CreationStage): number {
     stage === "universe_review" ||
     stage === "universe_approval"
   ) {
-    return 1;
-  }
-  if (stage === "arc_building" || stage === "arc_review" || stage === "arc_approval") {
     return 2;
   }
-  return 3;
+  if (stage === "arc_building" || stage === "arc_review" || stage === "arc_approval") {
+    return 3;
+  }
+  return 4;
 }
 
 export function StoryCreationStudio({ sessionId }: { sessionId: string }) {
@@ -197,10 +201,34 @@ export function StoryCreationStudio({ sessionId }: { sessionId: string }) {
     setBusyAction(true);
     setError(null);
     try {
-      await apiClient.approveCreationArtifact(sessionId, artifactId, payload);
+      const res = await apiClient.approveCreationArtifact(sessionId, artifactId, payload);
+      if (res.artifact?.id) {
+        setSelectedArtifactId(res.artifact.id);
+      }
       await refreshDetail();
     } catch (err) {
       setError(err instanceof ApiClientError ? err.message : "Failed to approve artifact.");
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const handleAuthorizeUniverse = async (conceptRevision: number, briefRevision: number) => {
+    setBusyAction(true);
+    setError(null);
+    try {
+      setAwaitingAssistant(true);
+      await apiClient.authorizeUniverseCreation(sessionId, {
+        expectedConceptRevision: conceptRevision,
+        expectedBriefRevision: briefRevision,
+        confirmBuild: true,
+      });
+      await refreshDetail();
+    } catch (err) {
+      setAwaitingAssistant(false);
+      setError(
+        err instanceof ApiClientError ? err.message : "Failed to authorize universe creation.",
+      );
     } finally {
       setBusyAction(false);
     }
@@ -276,9 +304,15 @@ export function StoryCreationStudio({ sessionId }: { sessionId: string }) {
     );
   }
 
-  const { session, progress, artifacts, recentMessages } = detail;
+  const { session, progress, artifacts, recentMessages, creativeDecisions, readinessEvaluation } =
+    detail;
   const milestoneIdx = activeMilestoneIndex(session.stage);
   const isPaused = session.status === "paused";
+  const latestConceptRevision =
+    artifacts.find((a) => a.artifactType === "story_concept" && a.status !== "superseded")
+      ?.revision ??
+    artifacts.find((a) => a.artifactType === "story_concept")?.revision ??
+    1;
 
   return (
     <div className="flex flex-col gap-3">
@@ -315,6 +349,7 @@ export function StoryCreationStudio({ sessionId }: { sessionId: string }) {
               return (
                 <span
                   key={step.id}
+                  aria-current={active ? "step" : undefined}
                   className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium ${
                     done
                       ? "bg-emerald-950/60 text-emerald-300 border border-emerald-500/30"
@@ -423,10 +458,14 @@ export function StoryCreationStudio({ sessionId }: { sessionId: string }) {
             episodeId={session.episodeId}
             artifacts={artifacts}
             selectedArtifact={selectedArtifact}
+            creativeDecisions={creativeDecisions}
+            readinessEvaluation={readinessEvaluation}
+            latestConceptRevision={latestConceptRevision}
             busy={busyAction}
             onSelectArtifact={(art) => setSelectedArtifactId(art.id)}
             onSaveEdit={handleSaveEdit}
             onApprove={handleApprove}
+            onAuthorizeUniverse={handleAuthorizeUniverse}
             onRevise={handleRevise}
             onGoBack={handleGoBack}
           />
@@ -462,10 +501,14 @@ export function StoryCreationStudio({ sessionId }: { sessionId: string }) {
                 episodeId={session.episodeId}
                 artifacts={artifacts}
                 selectedArtifact={selectedArtifact}
+                creativeDecisions={creativeDecisions}
+                readinessEvaluation={readinessEvaluation}
+                latestConceptRevision={latestConceptRevision}
                 busy={busyAction}
                 onSelectArtifact={(art) => setSelectedArtifactId(art.id)}
                 onSaveEdit={handleSaveEdit}
                 onApprove={handleApprove}
+                onAuthorizeUniverse={handleAuthorizeUniverse}
                 onRevise={handleRevise}
                 onGoBack={handleGoBack}
               />

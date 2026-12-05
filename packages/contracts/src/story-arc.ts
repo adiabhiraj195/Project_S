@@ -41,11 +41,68 @@ export const plotThreadStatusSchema = z.enum([
 ]);
 export type PlotThreadStatus = z.infer<typeof plotThreadStatusSchema>;
 
-export const outputFormatChoiceSchema = z.enum([
-  "prose",
+export const CANONICAL_EPISODE_FORMAT_IDS = [
+  "novel_prose",
+  "short_story",
   "screenplay",
-  "narration_script",
   "audio_drama",
+  "audiobook_narration",
+  "stage_play",
+  "interactive_fiction",
+] as const;
+
+export const LEGACY_EPISODE_FORMAT_IDS = ["prose", "narration_script"] as const;
+
+export type CanonicalEpisodeFormat = (typeof CANONICAL_EPISODE_FORMAT_IDS)[number];
+export type LegacyEpisodeFormat = (typeof LEGACY_EPISODE_FORMAT_IDS)[number];
+
+export interface EpisodeFormatCatalogItem {
+  id: CanonicalEpisodeFormat;
+  displayName: string;
+  description: string;
+}
+
+export const EPISODE_FORMAT_CATALOG: ReadonlyArray<EpisodeFormatCatalogItem> = [
+  {
+    id: "novel_prose",
+    displayName: "Novel-style prose",
+    description: "Traditional book reading experience",
+  },
+  {
+    id: "short_story",
+    displayName: "Short story",
+    description: "Compact, complete literary narrative",
+  },
+  {
+    id: "screenplay",
+    displayName: "Screenplay",
+    description: "Film and video production",
+  },
+  {
+    id: "audio_drama",
+    displayName: "Audio drama",
+    description: "Voice actors, SFX, ambience and music",
+  },
+  {
+    id: "audiobook_narration",
+    displayName: "Audiobook narration",
+    description: "Spoken version of literary prose",
+  },
+  {
+    id: "stage_play",
+    displayName: "Stage play",
+    description: "Theatre and live performance",
+  },
+  {
+    id: "interactive_fiction",
+    displayName: "Interactive fiction",
+    description: "Branching choices and alternative story paths",
+  },
+];
+
+export const outputFormatChoiceSchema = z.enum([
+  ...CANONICAL_EPISODE_FORMAT_IDS,
+  ...LEGACY_EPISODE_FORMAT_IDS,
 ]);
 
 export const autoGenerationConfigSchema = z.object({

@@ -9,11 +9,15 @@ import {
 } from "@story-engine/ai";
 import {
   endingTypeSchema,
+  narrativeConfigSchema,
   outputFormatSchema,
   type ContinuityReport,
   type EpisodeGenerationRequest,
   type EpisodePlan,
+  type FormatValidationReport,
+  type NarrativeConfig,
   type NarrativeStateAnalysis,
+  type OutputFormat,
   type ProposedMemoryChange,
   type QualityEvaluation,
   type RenderedEpisode,
@@ -62,7 +66,11 @@ import {
   type EpisodeCanonicalContext,
   type EpisodeStageDeps,
 } from "./episode-stages/types.js";
-import { renderEpisodeStep, writeEpisodeStep } from "./episode-stages/writing.js";
+import {
+  renderEpisodeStep,
+  validateEpisodeFormatStep,
+  writeEpisodeStep,
+} from "./episode-stages/writing.js";
 
 const episodeReviewResumeSchema = z.object({
   decision: z.enum(["approve", "reject", "regenerate"]),
@@ -74,6 +82,7 @@ const episodeReviewResumeSchema = z.object({
   comment: z.string().max(2000).optional(),
   regeneratePrompt: z.string().max(5000).optional(),
   regenerateFormat: outputFormatSchema.optional(),
+  regenerateOutputFormat: outputFormatSchema.optional(),
 });
 
 type EpisodeReviewDecision = z.infer<typeof episodeReviewResumeSchema>;
@@ -101,6 +110,14 @@ const EpisodeGraphAnnotation = Annotation.Root({
   userId: Annotation<string>,
   universeId: Annotation<string>,
   episodeId: Annotation<string>,
+  outputFormat: Annotation<OutputFormat | null>({
+    reducer: (_, next) => next,
+    default: () => null,
+  }),
+  narrativeConfig: Annotation<NarrativeConfig | null>({
+    reducer: (_, next) => next,
+    default: () => null,
+  }),
   rawRequest: Annotation<Record<string, unknown>>,
   request: Annotation<EpisodeGenerationRequest | null>({
     reducer: (_, next) => next,
@@ -135,6 +152,10 @@ const EpisodeGraphAnnotation = Annotation.Root({
     default: () => null,
   }),
   renderedEpisode: Annotation<RenderedEpisode | null>({
+    reducer: (_, next) => next,
+    default: () => null,
+  }),
+  formatValidationReport: Annotation<FormatValidationReport | null>({
     reducer: (_, next) => next,
     default: () => null,
   }),
@@ -252,8 +273,16 @@ export class EpisodeWorkflowExecutor implements GenerationWorkflowExecutor {
           episodeId: state.episodeId,
           rawRequest: state.rawRequest,
         });
-        await this.deps.repos.episodes.update(state.episodeId, { status: "generating" });
-        return { request, targets };
+        await this.deps.repos.episodes.update(state.episodeId, {
+          status: "generating",
+          format: request.outputFormat,
+        });
+        return {
+          request,
+          targets,
+          outputFormat: request.outputFormat,
+          narrativeConfig: request.narrativeConfig ?? null,
+        };
       })
 
       .addNode("loadCanonicalContext", async (state) => {
@@ -373,6 +402,18 @@ export class EpisodeWorkflowExecutor implements GenerationWorkflowExecutor {
         return { renderedEpisode, wordCountAssessment };
       })
 
+      .addNode("validateFormat", async (state) => {
+        await this.markNode(state.runId, "validateFormat");
+        if (!state.structuredEpisode || !state.request) {
+          throw new ValidationError("Inputs missing before validateFormat.");
+        }
+        const formatValidationReport = validateEpisodeFormatStep({
+          structuredEpisode: state.structuredEpisode,
+          request: state.request,
+        });
+        return { formatValidationReport };
+      })
+
       .addNode("evaluateQuality", async (state) => {
         await this.markNode(state.runId, "evaluateQuality");
         if (
@@ -384,17 +425,22 @@ export class EpisodeWorkflowExecutor implements GenerationWorkflowExecutor {
         ) {
           throw new ValidationError("Inputs missing before evaluateQuality.");
         }
-        const { evaluation, wordCountAssessment, usage } = await evaluateStoryStep({
-          deps: this.stageDeps(),
-          context: state.canonicalContext,
-          request: state.request,
-          plan: state.episodePlan,
-          structuredEpisode: state.structuredEpisode,
-          renderedEpisode: state.renderedEpisode,
-        });
+        const { evaluation, wordCountAssessment, formatValidationReport, usage } =
+          await evaluateStoryStep({
+            deps: this.stageDeps(),
+            context: state.canonicalContext,
+            request: state.request,
+            plan: state.episodePlan,
+            structuredEpisode: state.structuredEpisode,
+            renderedEpisode: state.renderedEpisode,
+            ...(state.formatValidationReport
+              ? { formatValidationReport: state.formatValidationReport }
+              : {}),
+          });
         return {
           qualityEvaluation: evaluation,
           wordCountAssessment,
+          formatValidationReport,
           tokenUsage: usage,
         };
       })
@@ -427,13 +473,19 @@ export class EpisodeWorkflowExecutor implements GenerationWorkflowExecutor {
         if (!state.qualityEvaluation || !state.continuityReport || !state.wordCountAssessment) {
           return {
             revisionCount: state.revisionCount + 1,
-            revisionInstructions: ["Improve narrative flow, continuity, and word count accuracy."],
+            revisionInstructions: ["Improve narrative flow, continuity, format adherence, and word count accuracy."],
           };
         }
         const instructions = buildRevisionInstructions({
           evaluation: state.qualityEvaluation,
           continuityReport: state.continuityReport,
           wordCountAssessment: state.wordCountAssessment,
+          ...(state.formatValidationReport
+            ? { formatValidationReport: state.formatValidationReport }
+            : {}),
+          ...(state.outputFormat || state.request?.outputFormat
+            ? { outputFormat: state.outputFormat ?? state.request?.outputFormat }
+            : {}),
         });
         return {
           revisionCount: state.revisionCount + 1,
@@ -505,13 +557,16 @@ export class EpisodeWorkflowExecutor implements GenerationWorkflowExecutor {
               ? 1
               : Math.max(episode.currentDraftVersion, highestVersion) + 1;
 
+          const resolvedFormat = state.outputFormat ?? request.outputFormat;
+
           const updatedEpisode = await tx.episodes.updateDraftWithConcurrency(
             episode.id,
             episode.currentDraftVersion,
             {
               title: structuredEpisode.episodeTitle,
               synopsis: structuredEpisode.synopsis,
-              format: request.format,
+              format: resolvedFormat,
+              outputFormat: resolvedFormat,
               durationMinutes: request.durationMinutes,
               narrationWordsPerMinute: request.narrationWordsPerMinute,
               status: "review",
@@ -584,6 +639,7 @@ export class EpisodeWorkflowExecutor implements GenerationWorkflowExecutor {
             modelMetadata: {
               provider: this.deps.chatModel.providerName,
               model: this.deps.chatModel.modelName,
+              outputFormat: state.outputFormat ?? request.outputFormat,
             },
           });
 
@@ -601,9 +657,13 @@ export class EpisodeWorkflowExecutor implements GenerationWorkflowExecutor {
               status: updatedEpisode.status,
               currentDraftVersion: nextVersion,
               versionId: createdVersion.id,
+              outputFormat: state.outputFormat ?? request.outputFormat,
               proposalCount: persistedProposals.length,
             },
-            metadata: { generationRunId: state.runId },
+            metadata: {
+              generationRunId: state.runId,
+              outputFormat: state.outputFormat ?? request.outputFormat,
+            },
           });
 
           return {
@@ -639,10 +699,22 @@ export class EpisodeWorkflowExecutor implements GenerationWorkflowExecutor {
         if (!decision || decision.decision !== "regenerate") {
           throw new ValidationError("Invalid regenerate state.");
         }
+        if (
+          decision.regenerateFormat &&
+          decision.regenerateOutputFormat &&
+          decision.regenerateFormat !== decision.regenerateOutputFormat
+        ) {
+          throw new ValidationError(
+            `Conflicting regenerateFormat ('${decision.regenerateFormat}') and regenerateOutputFormat ('${decision.regenerateOutputFormat}') values.`,
+          );
+        }
+        const nextRegenFormat = decision.regenerateOutputFormat ?? decision.regenerateFormat;
         const nextRawRequest: Record<string, unknown> = {
           ...state.rawRequest,
           ...(decision.regeneratePrompt ? { prompt: decision.regeneratePrompt } : {}),
-          ...(decision.regenerateFormat ? { format: decision.regenerateFormat } : {}),
+          ...(nextRegenFormat
+            ? { format: nextRegenFormat, outputFormat: nextRegenFormat }
+            : {}),
         };
 
         const { request, targets } = await validateEpisodeRequestStep({
@@ -653,7 +725,10 @@ export class EpisodeWorkflowExecutor implements GenerationWorkflowExecutor {
           rawRequest: nextRawRequest,
         });
 
-        await this.deps.repos.episodes.update(state.episodeId, { status: "generating" });
+        await this.deps.repos.episodes.update(state.episodeId, {
+          status: "generating",
+          format: request.outputFormat,
+        });
         await this.deps.repos.generationRuns.update(state.runId, {
           status: "running",
           currentNode: "planEpisode",
@@ -663,6 +738,9 @@ export class EpisodeWorkflowExecutor implements GenerationWorkflowExecutor {
           rawRequest: nextRawRequest,
           request,
           targets,
+          outputFormat: request.outputFormat,
+          narrativeConfig: request.narrativeConfig ?? null,
+          formatValidationReport: null,
           revisionCount: 0,
           revisionInstructions: [],
           reviewDecision: null,
@@ -762,7 +840,8 @@ export class EpisodeWorkflowExecutor implements GenerationWorkflowExecutor {
       .addEdge("planEpisode", "architectScenes")
       .addEdge("architectScenes", "writeEpisode")
       .addEdge("writeEpisode", "renderEpisodeFormat")
-      .addEdge("renderEpisodeFormat", "evaluateQuality")
+      .addEdge("renderEpisodeFormat", "validateFormat")
+      .addEdge("validateFormat", "evaluateQuality")
       .addEdge("evaluateQuality", "checkContinuity")
       .addConditionalEdges("checkContinuity", (state) => {
         if (!state.qualityEvaluation || !state.continuityReport || !state.wordCountAssessment) {
@@ -772,6 +851,9 @@ export class EpisodeWorkflowExecutor implements GenerationWorkflowExecutor {
           evaluation: state.qualityEvaluation,
           continuityReport: state.continuityReport,
           wordCountAssessment: state.wordCountAssessment,
+          ...(state.formatValidationReport
+            ? { formatValidationReport: state.formatValidationReport }
+            : {}),
           revisionCount: state.revisionCount,
           maxRevisions: 2,
         })
@@ -796,15 +878,88 @@ export class EpisodeWorkflowExecutor implements GenerationWorkflowExecutor {
     return workflow.compile({ checkpointer: this.deps.checkpointer });
   }
 
+  private resolveInitialOutputFormat(
+    inp: Record<string, unknown>,
+    jobOutputFormat?: OutputFormat,
+  ): OutputFormat {
+    const rawOutputFormat = inp["outputFormat"];
+    const rawFormat = inp["format"];
+
+    let parsedRunOutputFormat: OutputFormat | undefined;
+    if (rawOutputFormat !== undefined && rawOutputFormat !== null) {
+      const check = outputFormatSchema.safeParse(rawOutputFormat);
+      if (!check.success) {
+        const label =
+          typeof rawOutputFormat === "string"
+            ? rawOutputFormat
+            : JSON.stringify(rawOutputFormat);
+        throw new ValidationError(
+          `Unsupported episode outputFormat '${label}' in generation run input.`,
+        );
+      }
+      parsedRunOutputFormat = check.data;
+    }
+
+    let parsedRunFormat: OutputFormat | undefined;
+    if (rawFormat !== undefined && rawFormat !== null) {
+      const check = outputFormatSchema.safeParse(rawFormat);
+      if (!check.success) {
+        const label = typeof rawFormat === "string" ? rawFormat : JSON.stringify(rawFormat);
+        throw new ValidationError(
+          `Unsupported episode format '${label}' in generation run input.`,
+        );
+      }
+      parsedRunFormat = check.data;
+    }
+
+    if (parsedRunOutputFormat && parsedRunFormat && parsedRunOutputFormat !== parsedRunFormat) {
+      throw new ValidationError(
+        `Conflicting outputFormat ('${parsedRunOutputFormat}') and format ('${parsedRunFormat}') in generation run input.`,
+      );
+    }
+
+    const runResolved = parsedRunOutputFormat ?? parsedRunFormat;
+
+    if (jobOutputFormat !== undefined) {
+      const jobCheck = outputFormatSchema.safeParse(jobOutputFormat);
+      if (!jobCheck.success) {
+        throw new ValidationError(
+          `Unsupported episode outputFormat '${jobOutputFormat}' in BullMQ job payload.`,
+        );
+      }
+      if (runResolved && runResolved !== jobCheck.data) {
+        throw new ValidationError(
+          `BullMQ job outputFormat '${jobCheck.data}' does not match generation run format '${runResolved}'.`,
+        );
+      }
+      return jobCheck.data;
+    }
+
+    return runResolved ?? "audio_drama";
+  }
+
   private buildInitialRawRequest(
     run: GenerationRunEntity,
     episodeId: string,
+    jobOutputFormat?: OutputFormat,
+    jobNarrativeConfig?: NarrativeConfig,
   ): Record<string, unknown> {
     const inp = run.input;
     const episodeType =
       inp["episodeType"] === "arc_dependent" || run.storyArcId ? "arc_dependent" : "standalone";
     const parsedEnding = endingTypeSchema.safeParse(inp["endingPreference"]);
-    const parsedFormat = outputFormatSchema.safeParse(inp["format"]);
+    const resolvedFormat = this.resolveInitialOutputFormat(inp, jobOutputFormat);
+
+    const rawNarrativeConfig = jobNarrativeConfig ?? inp["narrativeConfig"];
+    const parsedNarrativeConfig =
+      rawNarrativeConfig !== undefined && rawNarrativeConfig !== null
+        ? narrativeConfigSchema.safeParse(rawNarrativeConfig)
+        : null;
+    if (parsedNarrativeConfig && !parsedNarrativeConfig.success) {
+      throw new ValidationError("Invalid narrativeConfig in episode generation request.", {
+        issues: parsedNarrativeConfig.error.issues,
+      });
+    }
 
     return {
       universeId: run.universeId,
@@ -821,7 +976,9 @@ export class EpisodeWorkflowExecutor implements GenerationWorkflowExecutor {
         typeof inp["narrationWordsPerMinute"] === "number" && inp["narrationWordsPerMinute"] >= 100
           ? inp["narrationWordsPerMinute"]
           : 145,
-      format: parsedFormat.success ? parsedFormat.data : "audio_drama",
+      format: resolvedFormat,
+      outputFormat: resolvedFormat,
+      ...(parsedNarrativeConfig?.success ? { narrativeConfig: parsedNarrativeConfig.data } : {}),
       prompt: asString(
         inp["prompt"],
         `Generate an immersive episode draft for episode ${episodeId}.`,
@@ -839,6 +996,8 @@ export class EpisodeWorkflowExecutor implements GenerationWorkflowExecutor {
     run: GenerationRunEntity;
     action: "start" | "resume";
     resumeData?: Record<string, unknown>;
+    jobOutputFormat?: OutputFormat;
+    jobNarrativeConfig?: NarrativeConfig;
     logger: AppLogger;
   }): Promise<{
     status: "awaiting_review" | "approved" | "rejected";
@@ -892,20 +1051,38 @@ export class EpisodeWorkflowExecutor implements GenerationWorkflowExecutor {
             );
           }
 
-          graphOutput = await this.graph.invoke(new Command({ resume: parsedResume }), config);
+          graphOutput = await this.graph.invoke(new Command({ resume: parsedResume }), {
+            ...config,
+            recursionLimit: 80,
+          });
         } else {
-          const rawRequest = this.buildInitialRawRequest(params.run, episodeId);
+          const rawRequest = this.buildInitialRawRequest(
+            params.run,
+            episodeId,
+            params.jobOutputFormat,
+            params.jobNarrativeConfig,
+          );
+          const initialFormat = outputFormatSchema.parse(rawRequest["outputFormat"]);
           graphOutput = await this.graph.invoke(
             {
               runId: params.run.id,
               userId: params.run.userId,
               universeId: params.run.universeId,
               episodeId,
+              outputFormat: initialFormat,
+              narrativeConfig:
+                (rawRequest["narrativeConfig"] as NarrativeConfig | undefined) ?? null,
               rawRequest,
             },
-            config,
+            {
+              ...config,
+              recursionLimit: 80,
+            },
           );
         }
+
+        const resolvedOutputFormat =
+          graphOutput.outputFormat ?? graphOutput.request?.outputFormat ?? "audio_drama";
 
         const commonMeta = {
           checkpointRef: params.run.threadId,
@@ -913,6 +1090,7 @@ export class EpisodeWorkflowExecutor implements GenerationWorkflowExecutor {
           modelMetadata: {
             provider: this.deps.chatModel.providerName,
             model: this.deps.chatModel.modelName,
+            outputFormat: resolvedOutputFormat,
           },
           usage: toTokenUsageRecord(graphOutput.tokenUsage),
         };
@@ -923,6 +1101,7 @@ export class EpisodeWorkflowExecutor implements GenerationWorkflowExecutor {
             ...commonMeta,
             result: {
               episodeId,
+              outputFormat: resolvedOutputFormat,
               draftVersion: graphOutput.draftVersion,
               publishedVersionId: graphOutput.publishedVersionId,
               appliedProposalIds: graphOutput.appliedProposalIds,
@@ -938,6 +1117,7 @@ export class EpisodeWorkflowExecutor implements GenerationWorkflowExecutor {
             ...commonMeta,
             result: {
               episodeId,
+              outputFormat: resolvedOutputFormat,
               draftVersion: graphOutput.draftVersion,
               outcome: "rejected",
             },
@@ -949,10 +1129,12 @@ export class EpisodeWorkflowExecutor implements GenerationWorkflowExecutor {
           ...commonMeta,
           result: {
             episodeId,
+            outputFormat: resolvedOutputFormat,
             draftVersion: graphOutput.draftVersion,
             draftVersionId: graphOutput.draftVersionId,
             proposalCount: graphOutput.persistedProposalIds.length,
             blockerCount: graphOutput.continuityReport?.blockerCount ?? 0,
+            formatValidationPassed: graphOutput.formatValidationReport?.passed ?? true,
           },
         };
       },

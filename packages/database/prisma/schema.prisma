@@ -85,10 +85,15 @@ enum EpisodeType {
 }
 
 enum OutputFormat {
-  prose
+  novel_prose
+  short_story
   screenplay
-  narration_script
   audio_drama
+  audiobook_narration
+  stage_play
+  interactive_fiction
+  prose
+  narration_script
 }
 
 enum EpisodeStatus {
@@ -170,6 +175,23 @@ enum WorkflowType {
   universe
   arc
   episode
+  episode_format_conversion
+}
+
+enum VersionGenerationStatus {
+  queued
+  generating
+  validating
+  evaluating
+  completed
+  failed
+}
+
+enum VersionReviewStatus {
+  pending_review
+  approved
+  rejected
+  superseded
 }
 
 enum CreationSessionMode {
@@ -188,6 +210,7 @@ enum CreationStage {
   idea_capture
   concept_review
   concept_approval
+  universe_creation_confirmation
   universe_building
   world_foundation_review
   character_review
@@ -220,6 +243,7 @@ enum CreationMessageType {
 
 enum CreationArtifactType {
   story_concept
+  universe_creation_brief
   world_foundation
   character_collection
   relationship_overview
@@ -246,7 +270,10 @@ enum ArtifactSource {
 enum CreationAnalyticsEventName {
   studio_session_started
   idea_submitted
+  concept_readiness_evaluated
   concept_approved
+  universe_brief_generated
+  universe_creation_authorized
   universe_workflow_started
   universe_approved
   arc_workflow_started
@@ -258,6 +285,20 @@ enum CreationAnalyticsEventName {
   session_paused
   session_resumed
   workflow_failed
+}
+
+enum CreativeDecisionStatus {
+  user_established
+  ai_proposed
+  user_approved
+  user_rejected
+  needs_clarification
+}
+
+enum CreativeDecisionOrigin {
+  user
+  ai
+  system
 }
 
 enum GenerationRunStatus {
@@ -609,23 +650,35 @@ model Episode {
 }
 
 model EpisodeVersion {
-  id                 String   @id @default(uuid()) @db.Uuid
-  episodeId          String   @db.Uuid
-  version            Int
-  structuredContent  Json
-  renderedContent    String   @db.Text
-  wordCount          Int
-  narrationWordCount Int      @default(0)
-  generationRunId    String?  @db.Uuid
-  qualityEvaluation  Json?
-  continuityReport   Json?
-  isPublished        Boolean  @default(false)
-  createdBy          String   @db.Uuid
-  changeSummary      String?
-  createdAt          DateTime @default(now())
+  id                      String                  @id @default(uuid()) @db.Uuid
+  episodeId               String                  @db.Uuid
+  version                 Int
+  outputFormat            OutputFormat            @default(audio_drama)
+  sourceVersionId         String?                 @db.Uuid
+  sourceFormat            OutputFormat?
+  structuredContent       Json
+  renderedContent         String                  @db.Text
+  wordCount               Int
+  narrationWordCount      Int                     @default(0)
+  generationRunId         String?                 @db.Uuid
+  generationStatus        VersionGenerationStatus @default(completed)
+  reviewStatus            VersionReviewStatus     @default(pending_review)
+  qualityEvaluation       Json?
+  continuityReport        Json?
+  storyPreservationReport Json?
+  isPublished             Boolean                 @default(false)
+  createdBy               String                  @db.Uuid
+  approvedBy              String?                 @db.Uuid
+  approvedAt              DateTime?
+  reviewComment           String?                 @db.Text
+  changeSummary           String?
+  generationMetadata      Json                    @default("{}")
+  createdAt               DateTime                @default(now())
 
   episode              Episode                @relation("EpisodeVersions", fields: [episodeId], references: [id], onDelete: Cascade)
   publishedForEpisode  Episode?               @relation("PublishedEpisodeVersion")
+  sourceVersion        EpisodeVersion?        @relation("EpisodeVersionLineage", fields: [sourceVersionId], references: [id], onDelete: SetNull)
+  derivedVersions      EpisodeVersion[]       @relation("EpisodeVersionLineage")
   generationRun        GenerationRun?         @relation(fields: [generationRunId], references: [id], onDelete: SetNull)
   episodeEvents        EpisodeEvent[]
   canonicalEvents      CanonicalEvent[]
@@ -634,6 +687,9 @@ model EpisodeVersion {
 
   @@unique([episodeId, version])
   @@index([episodeId, isPublished])
+  @@index([episodeId, generationStatus])
+  @@index([episodeId, reviewStatus])
+  @@index([sourceVersionId])
   @@map("episode_versions")
 }
 
@@ -902,20 +958,23 @@ model CreationSession {
   stage                 CreationStage         @default(idea_capture)
   title                 String
   briefSummary          Json                  @default("{}")
+  creativeState         Json                  @default("{}")
   activeArtifactId      String?               @db.Uuid
   activeGenerationRunId String?               @db.Uuid
   version               Int                   @default(1)
   createdAt             DateTime              @default(now())
   updatedAt             DateTime              @updatedAt
 
-  user                User                     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  universe            Universe?                @relation(fields: [universeId], references: [id], onDelete: SetNull)
-  storyArc            StoryArc?                @relation(fields: [storyArcId], references: [id], onDelete: SetNull)
-  episode             Episode?                 @relation(fields: [episodeId], references: [id], onDelete: SetNull)
-  activeGenerationRun GenerationRun?           @relation(fields: [activeGenerationRunId], references: [id], onDelete: SetNull)
-  messages            CreationMessage[]
-  artifacts           CreationArtifact[]
-  analyticsEvents     CreationAnalyticsEvent[]
+  user                   User                           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  universe               Universe?                      @relation(fields: [universeId], references: [id], onDelete: SetNull)
+  storyArc               StoryArc?                      @relation(fields: [storyArcId], references: [id], onDelete: SetNull)
+  episode                Episode?                       @relation(fields: [episodeId], references: [id], onDelete: SetNull)
+  activeGenerationRun    GenerationRun?                 @relation(fields: [activeGenerationRunId], references: [id], onDelete: SetNull)
+  messages               CreationMessage[]
+  artifacts              CreationArtifact[]
+  analyticsEvents        CreationAnalyticsEvent[]
+  decisions              CreationDecision[]
+  universeAuthorizations UniverseCreationAuthorization[]
 
   @@index([userId, status, updatedAt])
   @@index([universeId, mode, updatedAt])
@@ -979,4 +1038,50 @@ model CreationAnalyticsEvent {
   @@index([sessionId, createdAt])
   @@index([userId, eventName, createdAt])
   @@map("creation_analytics_events")
+}
+
+model CreationDecision {
+  id               String                 @id @default(uuid()) @db.Uuid
+  sessionId        String                 @db.Uuid
+  decisionKey      String
+  topic            String
+  value            String                 @db.Text
+  status           CreativeDecisionStatus
+  origin           CreativeDecisionOrigin
+  rationale        String?                @db.Text
+  relatedSections  Json                   @default("[]")
+  revision         Int                    @default(1)
+  artifactType     CreationArtifactType?
+  artifactRevision Int?
+  createdAt        DateTime               @default(now())
+  updatedAt        DateTime               @updatedAt
+
+  session CreationSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@unique([sessionId, decisionKey])
+  @@index([sessionId, status, updatedAt])
+  @@map("creation_decisions")
+}
+
+model UniverseCreationAuthorization {
+  id                  String   @id @default(uuid()) @db.Uuid
+  sessionId           String   @db.Uuid
+  userId              String   @db.Uuid
+  conceptArtifactId   String   @db.Uuid
+  conceptRevision     Int
+  briefArtifactId     String   @db.Uuid
+  briefRevision       Int
+  authorizationMethod String
+  authorizationText   String?  @db.Text
+  idempotencyKey      String   @unique
+  universeId          String?  @db.Uuid
+  generationRunId     String?  @db.Uuid
+  jobId               String?
+  authorizedAt        DateTime @default(now())
+
+  session CreationSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@unique([sessionId, conceptRevision, briefRevision])
+  @@index([sessionId, authorizedAt])
+  @@map("universe_creation_authorizations")
 }

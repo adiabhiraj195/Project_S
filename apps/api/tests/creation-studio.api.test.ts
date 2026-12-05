@@ -97,6 +97,23 @@ describe("Story Creation Studio API lifecycle, security, concurrency & SSE", () 
 
   afterAll(async () => {
     if (createdEmails.length > 0) {
+      const users = await prisma.user.findMany({
+        where: { email: { in: createdEmails } },
+        select: { id: true },
+      });
+      const userIds = users.map((u) => u.id);
+      if (userIds.length > 0) {
+        const universes = await prisma.universe.findMany({
+          where: { ownerId: { in: userIds } },
+          select: { id: true },
+        });
+        const universeIds = universes.map((u) => u.id);
+        if (universeIds.length > 0) {
+          await prisma.outboxEvent.deleteMany({
+            where: { aggregateId: { in: universeIds } },
+          });
+        }
+      }
       await prisma.user.deleteMany({
         where: { email: { in: createdEmails } },
       });
@@ -264,23 +281,99 @@ describe("Story Creation Studio API lifecycle, security, concurrency & SSE", () 
       .send({});
     expect(resumeRes.status).toBe(200);
 
-    // Approve edited concept -> creates Universe + GenerationRun + moves stage to universe_building
+    // Approve edited concept -> moves to universe_creation_confirmation with Universe Creation Brief (0 Universe jobs started!)
     const approveConceptRes = await request(app)
       .post(`/api/v1/creation-sessions/${sessionId}/artifacts/${patchedArt.id}/approve`)
       .set("Cookie", owner.cookieHeader)
       .set("x-csrf-token", owner.csrfToken)
       .set("Origin", "http://localhost:3000")
       .send({ expectedRevision: 2 });
-    expect(approveConceptRes.status).toBe(202);
+    expect(approveConceptRes.status).toBe(200);
     const approvedData = (
       approveConceptRes.body as ApiEnvelope<{
         nextStage: string;
-        generationRunId: string;
-        session: { universeId: string };
+        generationRunId: string | null;
+        artifact: { id: string; artifactType: string; revision: number };
+        session: { universeId: string | null };
       }>
     ).data;
-    expect(approvedData.nextStage).toBe("universe_building");
-    expect(approvedData.generationRunId).toBeTruthy();
+    expect(approvedData.nextStage).toBe("universe_creation_confirmation");
+    expect(approvedData.generationRunId).toBeNull();
+    expect(approvedData.session.universeId).toBeNull();
+    expect(approvedData.artifact.artifactType).toBe("universe_creation_brief");
+
+    // Generic /approve on universe_creation_brief without explicit authorization is rejected
+    const unauthBriefApprove = await request(app)
+      .post(`/api/v1/creation-sessions/${sessionId}/artifacts/${approvedData.artifact.id}/approve`)
+      .set("Cookie", owner.cookieHeader)
+      .set("x-csrf-token", owner.csrfToken)
+      .set("Origin", "http://localhost:3000")
+      .send({ expectedRevision: approvedData.artifact.revision, comment: "Looks good" });
+    expect(unauthBriefApprove.status).toBe(409);
+
+    // Mismatched revisions on /authorize-universe fails cleanly with 409
+    const staleAuthRes = await request(app)
+      .post(`/api/v1/creation-sessions/${sessionId}/authorize-universe`)
+      .set("Cookie", owner.cookieHeader)
+      .set("x-csrf-token", owner.csrfToken)
+      .set("Origin", "http://localhost:3000")
+      .send({
+        expectedConceptRevision: 1,
+        expectedBriefRevision: approvedData.artifact.revision,
+        confirmBuild: true,
+      });
+    expect(staleAuthRes.status).toBe(409);
+
+    // Explicit universe authorization creates Universe + GenerationRun + moves stage to universe_building
+    const authRes = await request(app)
+      .post(`/api/v1/creation-sessions/${sessionId}/authorize-universe`)
+      .set("Cookie", owner.cookieHeader)
+      .set("x-csrf-token", owner.csrfToken)
+      .set("Origin", "http://localhost:3000")
+      .send({
+        expectedConceptRevision: 2,
+        expectedBriefRevision: approvedData.artifact.revision,
+        confirmBuild: true,
+        idempotencyKey: "api-auth-key-1",
+      });
+    expect(authRes.status).toBe(202);
+    const authData = (
+      authRes.body as ApiEnvelope<{
+        session: { stage: string; universeId: string };
+        generationRunId: string;
+        universeId: string;
+        deduplicated: boolean;
+        authorization: { authorizationMethod: string } | null;
+      }>
+    ).data;
+    expect(authData.session.stage).toBe("universe_building");
+    expect(authData.generationRunId).toBeTruthy();
+    expect(authData.deduplicated).toBe(false);
+    expect(authData.authorization?.authorizationMethod).toBe("button");
+
+    // Duplicate click / replay returns idempotent deduplicated result without launching a second run
+    const duplicateAuthRes = await request(app)
+      .post(`/api/v1/creation-sessions/${sessionId}/authorize-universe`)
+      .set("Cookie", owner.cookieHeader)
+      .set("x-csrf-token", owner.csrfToken)
+      .set("Origin", "http://localhost:3000")
+      .send({
+        expectedConceptRevision: 2,
+        expectedBriefRevision: approvedData.artifact.revision,
+        confirmBuild: true,
+        idempotencyKey: "api-auth-key-1",
+      });
+    expect(duplicateAuthRes.status).toBe(200);
+    const duplicateAuthData = (
+      duplicateAuthRes.body as ApiEnvelope<{
+        generationRunId: string;
+        universeId: string;
+        deduplicated: boolean;
+      }>
+    ).data;
+    expect(duplicateAuthData.deduplicated).toBe(true);
+    expect(duplicateAuthData.generationRunId).toBe(authData.generationRunId);
+    expect(duplicateAuthData.universeId).toBe(authData.universeId);
 
     // Busy concurrent message during universe_building returns safe status & enqueues no duplicate job
     const busyMsgRes = await request(app)
@@ -303,6 +396,8 @@ describe("Story Creation Studio API lifecycle, security, concurrency & SSE", () 
     expect(detailRes.status).toBe(200);
     const detail = (detailRes.body as ApiEnvelope<CreationSessionDetail>).data;
     expect(detail.session.title).toBe("Tideglass Edited");
+    expect(detail.creativeDecisions.length).toBeGreaterThan(0);
+    expect(detail.universeAuthorization?.generationRunId).toBe(authData.generationRunId);
     expect(detail.analytics.directEditCount).toBe(1);
     expect(detail.analytics.pauseCount).toBe(1);
     expect(detail.progress.stage).toBe("universe_building");

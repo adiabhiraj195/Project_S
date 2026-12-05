@@ -25,8 +25,10 @@ import {
 import {
   PrismaCreationAnalyticsRepository,
   PrismaCreationArtifactRepository,
+  PrismaCreationDecisionRepository,
   PrismaCreationMessageRepository,
   PrismaCreationSessionRepository,
+  PrismaUniverseCreationAuthorizationRepository,
 } from "./creation-session-repo.js";
 
 export function createRepositoryRegistry(db: DbClient): RepositoryRegistry {
@@ -49,6 +51,8 @@ export function createRepositoryRegistry(db: DbClient): RepositoryRegistry {
     creationMessages: new PrismaCreationMessageRepository(db),
     creationArtifacts: new PrismaCreationArtifactRepository(db),
     creationAnalytics: new PrismaCreationAnalyticsRepository(db),
+    creationDecisions: new PrismaCreationDecisionRepository(db),
+    universeAuthorizations: new PrismaUniverseCreationAuthorizationRepository(db),
   };
 }
 

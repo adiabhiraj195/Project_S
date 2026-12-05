@@ -1,5 +1,6 @@
 import type {
   CreateEpisodeRequest,
+  CreateEpisodeRequestInput,
   UpdateEpisodeDraftRequest,
   UpsertPlaybackProgressRequest,
 } from "@story-engine/contracts";
@@ -14,7 +15,7 @@ import type {
   UnitOfWork,
 } from "../repositories.js";
 import { renderStructuredEpisode } from "../rules/episode-renderer.js";
-import { countNarrationWordsFromStructuredEpisode, countWords } from "../rules/word-count.js";
+import { countFormatWordCount, countWords } from "../rules/word-count.js";
 import { requireOwnedUniverse } from "./authorization.js";
 
 export interface EpisodeAudioProvider {
@@ -36,9 +37,15 @@ export class EpisodeService {
   async createEpisode(
     userId: string,
     universeId: string,
-    input: CreateEpisodeRequest,
+    input: CreateEpisodeRequest | CreateEpisodeRequestInput,
   ): Promise<EpisodeEntity> {
     await requireOwnedUniverse(this.repos, universeId, userId);
+    const resolvedFormat = input.outputFormat ?? input.format ?? "audio_drama";
+    if (input.format && input.outputFormat && input.format !== input.outputFormat) {
+      throw new ValidationError(
+        `Conflicting format ('${input.format}') and outputFormat ('${input.outputFormat}') values provided.`,
+      );
+    }
 
     if (input.type === "standalone" && (input.storyArcId || input.roadmapItemId)) {
       throw new ValidationError("Standalone episodes cannot belong to an arc or roadmap item.");
@@ -65,12 +72,13 @@ export class EpisodeService {
         universeId,
         storyArcId: input.type === "arc_dependent" ? (input.storyArcId ?? null) : null,
         roadmapItemId: input.type === "arc_dependent" ? (input.roadmapItemId ?? null) : null,
-        type: input.type,
+        type: input.type ?? "standalone",
         title: input.title,
-        synopsis: input.synopsis,
-        durationMinutes: input.durationMinutes,
+        synopsis: input.synopsis ?? "",
+        durationMinutes: input.durationMinutes ?? 7,
         narrationWordsPerMinute: 145,
-        format: input.format,
+        format: resolvedFormat,
+        outputFormat: resolvedFormat,
         status: "draft",
         currentDraftVersion: 1,
         publishedVersionId: null,
@@ -172,6 +180,7 @@ export class EpisodeService {
             episodeTitle: updatedEpisode.title,
             synopsis: updatedEpisode.synopsis,
             format: updatedEpisode.format,
+            outputFormat: updatedEpisode.format,
             scenes: [],
           };
         const nextRendered =
@@ -183,8 +192,8 @@ export class EpisodeService {
               }).text
             : (currentVersion?.renderedContent ?? ""));
         const narrationWords =
-          nextStructured.scenes.length > 0
-            ? countNarrationWordsFromStructuredEpisode(nextStructured)
+          nextStructured.scenes.length > 0 || nextStructured.formatPayload
+            ? countFormatWordCount(nextStructured, updatedEpisode.format)
             : countWords(nextRendered);
 
         createdVersion = await tx.episodes.createVersion({

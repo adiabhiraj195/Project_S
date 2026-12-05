@@ -22,6 +22,7 @@ import { ArcStatusBadge } from "../../../../../components/StatusBadge";
 import { ArcRoadmapTab } from "../../../../../components/arc/ArcRoadmapTab";
 import { RejectDraftDialog } from "../../../../../components/universe/RejectDraftDialog";
 import { ApiClientError, apiClient } from "../../../../../lib/api-client";
+import { getEpisodeFormatOptions } from "../../../../../lib/episode-formats";
 import type {
   CharacterDto,
   EpisodeDto,
@@ -480,10 +481,11 @@ function StoryArcWorkspaceContent() {
                       onChange={(e) => setAutoFormat(e.target.value as OutputFormat)}
                       className="mt-1 w-full rounded-lg border border-borderSubtle bg-surface px-2.5 py-1.5 text-xs text-white"
                     >
-                      <option value="audio_drama">Audio Drama</option>
-                      <option value="narration_script">Narration Script</option>
-                      <option value="screenplay">Screenplay</option>
-                      <option value="prose">Prose</option>
+                      {getEpisodeFormatOptions(autoFormat).map((option) => (
+                        <option key={option.id} value={option.id}>
+                          {option.displayName}
+                        </option>
+                      ))}
                     </select>
                   </div>
                   <div>

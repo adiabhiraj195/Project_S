@@ -60,12 +60,19 @@ export default function GenerationRunDetailPage() {
     );
   }
 
+  const targetVersionId =
+    typeof run.input["targetVersionId"] === "string" ? run.input["targetVersionId"] : undefined;
+
   const destinationHref =
-    run.workflowType === "episode" && run.episodeId
-      ? `/episodes/${run.episodeId}/review`
-      : run.workflowType === "arc" && run.storyArcId
-        ? `/universes/${run.universeId}/arcs/${run.storyArcId}`
-        : `/universes/${run.universeId}`;
+    run.workflowType === "episode_format_conversion" && run.episodeId
+      ? targetVersionId
+        ? `/episodes/${run.episodeId}/review?versionId=${targetVersionId}`
+        : `/episodes/${run.episodeId}/review?tab=versions`
+      : run.workflowType === "episode" && run.episodeId
+        ? `/episodes/${run.episodeId}/review`
+        : run.workflowType === "arc" && run.storyArcId
+          ? `/universes/${run.universeId}/arcs/${run.storyArcId}`
+          : `/universes/${run.universeId}`;
 
   return (
     <AppShell>
@@ -102,7 +109,11 @@ export default function GenerationRunDetailPage() {
             href={destinationHref}
             className="rounded-lg bg-accent px-4 py-2 text-sm font-semibold text-slate-950 transition hover:bg-accentHover"
           >
-            {run.workflowType === "episode" ? "Open Episode Review Studio →" : "Open Workspace →"}
+            {run.workflowType === "episode_format_conversion"
+              ? "Open Converted Version Review →"
+              : run.workflowType === "episode"
+                ? "Open Episode Review Studio →"
+                : "Open Workspace →"}
           </Link>
           {run.episodeId && run.status === "approved" && (
             <Link

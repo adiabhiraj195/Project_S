@@ -53,6 +53,7 @@ import {
   createCreationOrchestrationProcessor,
   CreativeDirectorOrchestrator,
 } from "./workflows/creative-director.js";
+import { EpisodeFormatConversionWorkflowExecutor } from "./workflows/episode-conversion-workflow.js";
 import { EpisodeWorkflowExecutor } from "./workflows/episode-workflow.js";
 import { UniverseWorkflowExecutor } from "./workflows/universe-workflow.js";
 
@@ -320,6 +321,13 @@ async function main(): Promise<void> {
         onMemoryIndexRequested: async (params) => {
           await memoryService.indexSource(params);
         },
+      }),
+      episode_format_conversion: new EpisodeFormatConversionWorkflowExecutor({
+        chatModel,
+        repos,
+        uow,
+        checkpointer,
+        logger,
       }),
     };
   } catch (error) {

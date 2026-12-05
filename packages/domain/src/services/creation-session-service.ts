@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import {
   approveCreationArtifactRequestSchema,
   characterCollectionArtifactSchema,
@@ -9,9 +10,12 @@ import {
   patchCreationArtifactRequestSchema,
   relationshipOverviewArtifactSchema,
   sendCreationMessageRequestSchema,
+  sessionCreativeStateSchema,
   storyArcArtifactSchema,
   storyConceptArtifactSchema,
   universeBibleSchema,
+  universeCreationBriefArtifactSchema,
+  universeCreationInputSchema,
   worldFoundationArtifactSchema,
   type ApproveCreationArtifactRequest,
   type CreateCreationSessionRequest,
@@ -26,32 +30,41 @@ import {
   type CreationSessionMode,
   type CreationSessionStatus,
   type CreationStage,
+  type CreativeBrief,
+  type CreativeDecision,
   type PatchCreationArtifactRequest,
   type SendCreationMessageRequest,
   type SendCreationMessageResponse,
   type UniverseBible,
+  type UniverseCreationAuthorization,
+  type UniverseCreationBriefArtifact,
+  type UniverseCreationInput,
 } from "@story-engine/contracts";
 import {
   ConflictError,
   ForbiddenError,
   NotFoundError,
   ValidationError,
+  buildGenerationJobId,
 } from "@story-engine/shared";
 import type {
   CreationAnalyticsEventEntity,
   CreationArtifactEntity,
+  CreationDecisionEntity,
   CreationMessageEntity,
   CreationSessionEntity,
   GenerationRunEntity,
   RepositoryRegistry,
   UnitOfWork,
+  UniverseCreationAuthorizationEntity,
 } from "../repositories.js";
 import { renderStructuredEpisode } from "../rules/episode-renderer.js";
-import { countNarrationWordsFromStructuredEpisode, countWords } from "../rules/word-count.js";
+import { countFormatWordCount, countWords } from "../rules/word-count.js";
 import { requireOwnedUniverse } from "./authorization.js";
 import {
   applyArtifactPatches,
   assertValidStageTransition,
+  buildDecisionUpdatesFromConcept,
   buildUniverseSummaryFromArtifacts,
   inferCreationProgressPercent,
   inferCreationStageStatusMessage,
@@ -60,6 +73,57 @@ import {
   validateApprovalGate,
   validateArtifactContent,
 } from "../rules/creation-state-machine.js";
+import {
+  generateUniverseCreationBrief,
+  validateUniverseCreationAuthorization,
+} from "../rules/universe-brief.js";
+
+function buildUniverseSlugBase(name: string): string {
+  const cleaned = name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 60);
+  return cleaned || "story-universe";
+}
+
+export function compileUniverseCreationInput(params: {
+  concept: ReturnType<typeof storyConceptArtifactSchema.parse>;
+  brief: CreativeBrief;
+  universeBrief?: UniverseCreationBriefArtifact | null;
+  idempotencyKey: string;
+}): UniverseCreationInput {
+  const { concept, brief, universeBrief, idempotencyKey } = params;
+  const constraintsSuffix =
+    brief.userConstraints.length > 0
+      ? ` User constraints: ${brief.userConstraints.slice(0, 6).join("; ")}.`
+      : "";
+  const extraDirection = universeBrief
+    ? `\nWorld Rules & Assumptions: ${universeBrief.importantWorldRulesOrAssumptions.slice(0, 5).join("; ")}\nSetting Direction: ${universeBrief.settingDirection}`
+    : "";
+  return universeCreationInputSchema.parse({
+    name: (universeBrief?.workingUniverseTitle ?? concept.title).trim().slice(0, 160),
+    concept:
+      `${concept.premise}\nSetting: ${universeBrief?.settingDirection ?? concept.settingHook}\nProtagonist: ${concept.protagonistHook}\nCentral Conflict: ${concept.centralConflict}.${extraDirection}${constraintsSuffix}`.slice(
+        0,
+        4900,
+      ),
+    genre: (universeBrief?.genre || concept.genre || brief.genre || "Speculative Fiction")
+      .trim()
+      .slice(0, 100),
+    subgenres: (concept.subgenres.length > 0 ? concept.subgenres : brief.subgenres).slice(0, 10),
+    tone: (universeBrief?.tone || concept.tone || brief.tone || "Atmospheric and suspenseful")
+      .trim()
+      .slice(0, 300),
+    targetAudience: (concept.targetAudience || brief.targetAudience || "Adult")
+      .trim()
+      .slice(0, 200),
+    contentBoundaries: concept.contentBoundaries,
+    inspiration:
+      brief.themes.length > 0 ? `Themes: ${brief.themes.join(", ")}`.slice(0, 2950) : undefined,
+    idempotencyKey: idempotencyKey.slice(0, 128),
+  });
+}
 
 export function toCreationSessionDto(entity: CreationSessionEntity): CreationSessionDto {
   return {
@@ -73,11 +137,51 @@ export function toCreationSessionDto(entity: CreationSessionEntity): CreationSes
     stage: entity.stage,
     title: entity.title,
     briefSummary: entity.briefSummary,
+    creativeState: entity.creativeState ?? sessionCreativeStateSchema.parse({}),
     activeArtifactId: entity.activeArtifactId,
     activeGenerationRunId: entity.activeGenerationRunId,
     version: entity.version,
     createdAt: entity.createdAt.toISOString(),
     updatedAt: entity.updatedAt.toISOString(),
+  };
+}
+
+export function toCreativeDecisionDto(entity: CreationDecisionEntity): CreativeDecision {
+  return {
+    id: entity.id,
+    decisionKey: entity.decisionKey,
+    topic: entity.topic,
+    value: entity.value,
+    status: entity.status,
+    origin: entity.origin,
+    ...(entity.rationale ? { rationale: entity.rationale } : {}),
+    relatedSections: entity.relatedSections,
+    revision: entity.revision,
+    ...(entity.artifactType ? { artifactType: entity.artifactType } : {}),
+    ...(entity.artifactRevision ? { artifactRevision: entity.artifactRevision } : {}),
+    decidedAt: entity.createdAt.toISOString(),
+    updatedAt: entity.updatedAt.toISOString(),
+  };
+}
+
+export function toUniverseAuthorizationDto(
+  entity: UniverseCreationAuthorizationEntity,
+): UniverseCreationAuthorization {
+  return {
+    id: entity.id,
+    sessionId: entity.sessionId,
+    userId: entity.userId,
+    conceptArtifactId: entity.conceptArtifactId,
+    conceptRevision: entity.conceptRevision,
+    briefArtifactId: entity.briefArtifactId,
+    briefRevision: entity.briefRevision,
+    authorizationMethod: entity.authorizationMethod,
+    authorizationText: entity.authorizationText,
+    idempotencyKey: entity.idempotencyKey,
+    universeId: entity.universeId,
+    generationRunId: entity.generationRunId,
+    jobId: entity.jobId,
+    authorizedAt: entity.authorizedAt.toISOString(),
   };
 }
 
@@ -380,18 +484,31 @@ export class CreationSessionService {
   async getSessionDetail(userId: string, sessionId: string): Promise<CreationSessionDetail> {
     return this.uow.runInTransaction(async (repos) => {
       const session = await this.requireOwnedSession(repos, userId, sessionId);
-      const [artifacts, recentMessages, activeArtifact, activeRun, analyticsEvents] =
-        await Promise.all([
-          repos.creationArtifacts.listLatestBySession(session.id),
-          repos.creationMessages.listBySession(session.id, { limit: 150, order: "asc" }),
-          session.activeArtifactId
-            ? repos.creationArtifacts.findById(session.activeArtifactId)
-            : Promise.resolve(null),
-          session.activeGenerationRunId
-            ? repos.generationRuns.findById(session.activeGenerationRunId)
-            : Promise.resolve(null),
-          repos.creationAnalytics.listBySession(session.id),
-        ]);
+      const [
+        artifacts,
+        recentMessages,
+        activeArtifact,
+        activeRun,
+        analyticsEvents,
+        decisions,
+        universeAuthorization,
+      ] = await Promise.all([
+        repos.creationArtifacts.listLatestBySession(session.id),
+        repos.creationMessages.listBySession(session.id, { limit: 150, order: "asc" }),
+        session.activeArtifactId
+          ? repos.creationArtifacts.findById(session.activeArtifactId)
+          : Promise.resolve(null),
+        session.activeGenerationRunId
+          ? repos.generationRuns.findById(session.activeGenerationRunId)
+          : Promise.resolve(null),
+        repos.creationAnalytics.listBySession(session.id),
+        repos.creationDecisions
+          ? repos.creationDecisions.listBySession(session.id)
+          : Promise.resolve([]),
+        repos.universeAuthorizations
+          ? repos.universeAuthorizations.findLatestBySession(session.id)
+          : Promise.resolve(null),
+      ]);
 
       const resolvedActiveArtifact =
         activeArtifact && activeArtifact.status !== "superseded"
@@ -399,6 +516,7 @@ export class CreationSessionService {
           : (artifacts.find((item) => item.status !== "superseded") ?? artifacts[0] ?? null);
 
       const latestMessage = recentMessages[recentMessages.length - 1] ?? null;
+      const creativeState = session.creativeState ?? sessionCreativeStateSchema.parse({});
 
       return {
         session: toCreationSessionDto(session),
@@ -407,6 +525,11 @@ export class CreationSessionService {
           : null,
         artifacts: artifacts.map(toCreationArtifactDto),
         recentMessages: recentMessages.map(toCreationMessageDto),
+        creativeDecisions: decisions.map(toCreativeDecisionDto),
+        readinessEvaluation: creativeState.lastReadinessEvaluation ?? null,
+        universeAuthorization: universeAuthorization
+          ? toUniverseAuthorizationDto(universeAuthorization)
+          : null,
         progress: buildCreationProgressEvent({
           session,
           activeArtifact: resolvedActiveArtifact,
@@ -620,6 +743,7 @@ export class CreationSessionService {
     sessionId: string,
     artifactId: string,
     rawInput: PatchCreationArtifactRequest,
+    options?: { sourceMode?: "direct_user" | "ai_revision" },
   ): Promise<{
     session: CreationSessionEntity;
     artifact: CreationArtifactEntity;
@@ -632,6 +756,7 @@ export class CreationSessionService {
       });
     }
     const input = parsed.data;
+    const sourceMode = options?.sourceMode ?? "direct_user";
 
     return this.uow.runInTransaction(async (repos) => {
       let session = await this.requireOwnedSession(repos, userId, sessionId);
@@ -670,7 +795,12 @@ export class CreationSessionService {
         nextContent = validateArtifactContent(existingArtifact.artifactType, mergedRaw);
       }
 
-      const nextSource = existingArtifact.source === "ai" ? "mixed" : existingArtifact.source;
+      const nextSource =
+        sourceMode === "ai_revision"
+          ? existingArtifact.source
+          : existingArtifact.source === "ai"
+            ? "mixed"
+            : existingArtifact.source;
       const changeSummary =
         input.changeSummary?.trim() || "Direct user edit in Story Creation Studio";
 
@@ -693,9 +823,11 @@ export class CreationSessionService {
         title:
           typeof nextContent.title === "string"
             ? nextContent.title
-            : typeof nextContent.name === "string"
-              ? nextContent.name
-              : existingArtifact.title,
+            : typeof nextContent.workingUniverseTitle === "string"
+              ? nextContent.workingUniverseTitle
+              : typeof nextContent.name === "string"
+                ? nextContent.name
+                : existingArtifact.title,
         content: nextContent,
         changeSummary,
         linkedEntityType: existingArtifact.linkedEntityType,
@@ -716,56 +848,155 @@ export class CreationSessionService {
         const concept = storyConceptArtifactSchema.parse(nextContent);
         nextTitle = concept.title;
         const decidedAt = new Date().toISOString();
+        const changedFields = Object.keys(nextContent).filter(
+          (key) => JSON.stringify(existingArtifact.content[key]) !== JSON.stringify(nextContent[key]),
+        );
+
         nextBrief = mergeCreativeBrief(session.briefSummary, {
+          workingTitle: concept.title,
           titleHint: concept.title,
           premise: concept.premise,
           genre: concept.genre,
           subgenres: concept.subgenres,
           tone: concept.tone,
+          narrativeHook: concept.logline,
+          settingSummary: concept.settingHook,
+          protagonistConcept: concept.protagonistHook,
           targetAudience: concept.targetAudience,
           contentBoundaries: concept.contentBoundaries,
           centralConflict: concept.centralConflict,
+          ...(concept.centralMystery ? { centralMystery: concept.centralMystery } : {}),
+          ...(concept.stakes ? { stakes: concept.stakes } : {}),
+          themes: concept.themes,
           requestedFormat: concept.targetFormat,
           requestedDurationMinutes: concept.targetDurationMinutes,
-          addAcceptedDecisions: [
-            {
-              field: "titleHint",
-              value: concept.title,
-              source: "user",
-              decidedAt,
-            },
-            {
-              field: "premise",
-              value: concept.premise.slice(0, 2000),
-              source: "user",
-              decidedAt,
-            },
-            {
-              field: "genre",
-              value: concept.genre,
-              source: "user",
-              decidedAt,
-            },
-            {
-              field: "tone",
-              value: concept.tone,
-              source: "user",
-              decidedAt,
-            },
-            {
-              field: "centralConflict",
-              value: concept.centralConflict,
-              source: "user",
-              decidedAt,
-            },
-            {
-              field: "targetAudience",
-              value: concept.targetAudience,
-              source: "user",
-              decidedAt,
-            },
-          ],
+          ...(sourceMode === "direct_user"
+            ? {
+                addAcceptedDecisions: [
+                  ...(changedFields.includes("title")
+                    ? [
+                        {
+                          field: "titleHint",
+                          value: concept.title,
+                          source: "user" as const,
+                          decidedAt,
+                        },
+                      ]
+                    : []),
+                  ...(changedFields.includes("premise")
+                    ? [
+                        {
+                          field: "premise",
+                          value: concept.premise.slice(0, 2000),
+                          source: "user" as const,
+                          decidedAt,
+                        },
+                      ]
+                    : []),
+                  ...(changedFields.includes("genre")
+                    ? [
+                        {
+                          field: "genre",
+                          value: concept.genre,
+                          source: "user" as const,
+                          decidedAt,
+                        },
+                      ]
+                    : []),
+                  ...(changedFields.includes("tone")
+                    ? [
+                        {
+                          field: "tone",
+                          value: concept.tone,
+                          source: "user" as const,
+                          decidedAt,
+                        },
+                      ]
+                    : []),
+                  ...(changedFields.includes("centralConflict")
+                    ? [
+                        {
+                          field: "centralConflict",
+                          value: concept.centralConflict,
+                          source: "user" as const,
+                          decidedAt,
+                        },
+                      ]
+                    : []),
+                  ...(changedFields.includes("protagonistHook")
+                    ? [
+                        {
+                          field: "protagonistConcept",
+                          value: concept.protagonistHook,
+                          source: "user" as const,
+                          decidedAt,
+                        },
+                      ]
+                    : []),
+                  ...(changedFields.includes("settingHook")
+                    ? [
+                        {
+                          field: "settingSummary",
+                          value: concept.settingHook,
+                          source: "user" as const,
+                          decidedAt,
+                        },
+                      ]
+                    : []),
+                  ...(changedFields.includes("targetAudience")
+                    ? [
+                        {
+                          field: "targetAudience",
+                          value: concept.targetAudience,
+                          source: "user" as const,
+                          decidedAt,
+                        },
+                      ]
+                    : []),
+                ],
+              }
+            : {}),
         });
+
+        if (repos.creationDecisions && changedFields.length > 0 && sourceMode === "direct_user") {
+          const decisionUpdates = buildDecisionUpdatesFromConcept({
+            concept,
+            origin: "user",
+            status: "user_established",
+            artifactRevision: createdArtifact.revision,
+            changedFields,
+            rationale: changeSummary,
+          });
+          if (decisionUpdates.length > 0) {
+            await repos.creationDecisions.upsertMany(session.id, decisionUpdates);
+          }
+        }
+      }
+
+      if (createdArtifact.artifactType === "universe_creation_brief") {
+        const uBrief = universeCreationBriefArtifactSchema.parse(nextContent);
+        nextTitle = uBrief.workingUniverseTitle;
+        nextBrief = mergeCreativeBrief(session.briefSummary, {
+          workingTitle: uBrief.workingUniverseTitle,
+          titleHint: uBrief.workingUniverseTitle,
+          genre: uBrief.genre,
+          tone: uBrief.tone,
+          settingSummary: uBrief.settingDirection,
+        });
+        if (repos.creationDecisions && sourceMode === "direct_user") {
+          await repos.creationDecisions.upsertMany(session.id, [
+            {
+              topic: "universe_brief_direction",
+              value: uBrief.settingDirection.slice(0, 1950),
+              status: "user_established",
+              origin: "user",
+              relatedSections: ["settingDirection", "worldCharacteristics"],
+              artifactType: "universe_creation_brief",
+              artifactRevision: createdArtifact.revision,
+              rationale: changeSummary,
+            },
+          ]);
+        }
       }
 
       // Sync universe-related artifact edits into Universe + active GenerationRun.result.draftBible + UniverseSummary
@@ -842,33 +1073,564 @@ export class CreationSessionService {
         });
       }
 
+      const nextCreativeState = sessionCreativeStateSchema.parse({
+        ...(session.creativeState ?? {}),
+        ...(createdArtifact.artifactType === "universe_creation_brief"
+          ? { activeUniverseBriefRevision: createdArtifact.revision }
+          : {}),
+      });
+
       session = await repos.creationSessions.update(
         session.id,
         {
           title: nextTitle,
           briefSummary: nextBrief,
+          creativeState: nextCreativeState,
           activeArtifactId: createdArtifact.id,
         },
         session.version,
       );
 
-      await repos.creationAnalytics.record({
-        sessionId: session.id,
-        userId,
-        eventName: "direct_edit_saved",
-        stage: session.stage,
-        artifactType: createdArtifact.artifactType,
-        metadata: {
-          artifactId: createdArtifact.id,
-          revision: createdArtifact.revision,
-        },
-      });
+      if (sourceMode === "direct_user") {
+        await repos.creationAnalytics.record({
+          sessionId: session.id,
+          userId,
+          eventName: "direct_edit_saved",
+          stage: session.stage,
+          artifactType: createdArtifact.artifactType,
+          metadata: {
+            artifactId: createdArtifact.id,
+            revision: createdArtifact.revision,
+          },
+        });
+      }
 
       return {
         session,
         artifact: createdArtifact,
         updatedArtifacts,
       };
+    });
+  }
+
+  async approveConceptAndPrepareBrief(params: {
+    userId: string;
+    sessionId: string;
+    conceptArtifactId: string;
+    expectedRevision: number;
+    comment?: string;
+    customBriefOverride?: UniverseCreationBriefArtifact | null;
+    inReplyToMessageId?: string | null;
+  }): Promise<{
+    session: CreationSessionEntity;
+    conceptArtifact: CreationArtifactEntity;
+    briefArtifact: CreationArtifactEntity;
+    brief: UniverseCreationBriefArtifact;
+    message: CreationMessageEntity;
+  }> {
+    const {
+      userId,
+      sessionId,
+      conceptArtifactId,
+      expectedRevision,
+      comment,
+      customBriefOverride,
+      inReplyToMessageId,
+    } = params;
+
+    return this.uow.runInTransaction(async (repos) => {
+      const session = await this.requireOwnedSession(repos, userId, sessionId);
+      const conceptArtifact = await repos.creationArtifacts.findById(conceptArtifactId);
+      if (!conceptArtifact || conceptArtifact.sessionId !== session.id) {
+        throw new NotFoundError("Creation concept artifact not found.");
+      }
+
+      const resolution = validateApprovalGate({
+        session,
+        artifact: conceptArtifact,
+        userId,
+        expectedRevision,
+        intent: "approve",
+      });
+      if (resolution.approvalKind !== "concept") {
+        throw new ConflictError("Expected a story concept approval transition.");
+      }
+      assertValidStageTransition(session.stage, resolution.nextStage);
+
+      const concept = storyConceptArtifactSchema.parse(conceptArtifact.content);
+      const approvedConcept = await repos.creationArtifacts.updateStatus(
+        conceptArtifact.id,
+        "approved",
+        comment?.trim() || "Story Concept approved by user",
+      );
+
+      const existingDecisions = repos.creationDecisions
+        ? await repos.creationDecisions.listBySession(session.id)
+        : [];
+
+      const approvedConceptDecisions = buildDecisionUpdatesFromConcept({
+        concept,
+        origin: "user",
+        status: "user_approved",
+        artifactRevision: conceptArtifact.revision,
+        rationale: comment?.trim() || "Approved with Story Concept",
+      });
+      if (repos.creationDecisions && approvedConceptDecisions.length > 0) {
+        await repos.creationDecisions.upsertMany(session.id, approvedConceptDecisions);
+      }
+
+      const allDecisions = repos.creationDecisions
+        ? await repos.creationDecisions.listBySession(session.id)
+        : existingDecisions;
+
+      const updatedBrief = mergeCreativeBrief(session.briefSummary, {
+        workingTitle: concept.title,
+        titleHint: concept.title,
+        premise: concept.premise,
+        genre: concept.genre,
+        subgenres: concept.subgenres,
+        tone: concept.tone,
+        narrativeHook: concept.logline,
+        settingSummary: concept.settingHook,
+        protagonistConcept: concept.protagonistHook,
+        targetAudience: concept.targetAudience,
+        contentBoundaries: concept.contentBoundaries,
+        centralConflict: concept.centralConflict,
+        ...(concept.centralMystery ? { centralMystery: concept.centralMystery } : {}),
+        ...(concept.stakes ? { stakes: concept.stakes } : {}),
+        themes: concept.themes,
+        requestedFormat: concept.targetFormat,
+        requestedDurationMinutes: concept.targetDurationMinutes,
+      });
+
+      const generatedBrief = customBriefOverride
+        ? universeCreationBriefArtifactSchema.parse({
+            ...customBriefOverride,
+            sourceConceptArtifactId: conceptArtifact.id,
+            sourceConceptRevision: conceptArtifact.revision,
+            confirmationPrompt: "Are you ready for me to build this universe?",
+          })
+        : generateUniverseCreationBrief({
+            conceptArtifactId: conceptArtifact.id,
+            conceptRevision: conceptArtifact.revision,
+            concept,
+            brief: updatedBrief,
+            decisions: allDecisions,
+          });
+
+      const briefArtifact = await repos.creationArtifacts.createRevision({
+        sessionId: session.id,
+        artifactType: "universe_creation_brief",
+        status: "in_review",
+        source: "ai",
+        title: `${generatedBrief.workingUniverseTitle} — Universe Creation Brief`,
+        content: generatedBrief,
+        changeSummary: `Prepared from approved Story Concept rev ${conceptArtifact.revision}`,
+      });
+      await repos.creationArtifacts.markPreviousSuperseded(
+        session.id,
+        "universe_creation_brief",
+        briefArtifact.id,
+      );
+
+      const nextCreativeState = sessionCreativeStateSchema.parse({
+        ...(session.creativeState ?? {}),
+        approvedConceptRevision: conceptArtifact.revision,
+        activeUniverseBriefRevision: briefArtifact.revision,
+      });
+
+      const updatedSession = await repos.creationSessions.update(
+        session.id,
+        {
+          title: concept.title,
+          stage: "universe_creation_confirmation",
+          activeArtifactId: briefArtifact.id,
+          briefSummary: updatedBrief,
+          creativeState: nextCreativeState,
+        },
+        session.version,
+      );
+
+      const briefMessageText = [
+        `Story Concept **${concept.title}** (rev ${conceptArtifact.revision}) is approved! Nothing has been generated in the Universe workflow yet.`,
+        "",
+        "Here's what I'm going to build:",
+        generatedBrief.narrativeFoundation,
+        "",
+        "I'll establish:",
+        ...generatedBrief.willEstablish.map((item) => `- ${item}`),
+        "",
+        generatedBrief.nextStepsSummary,
+        "",
+        generatedBrief.confirmationPrompt,
+      ].join("\n");
+
+      const { message } = await repos.creationMessages.create({
+        sessionId: session.id,
+        role: "assistant",
+        messageType: "review_prompt",
+        content: briefMessageText,
+        structuredPayload: {
+          stage: "universe_creation_confirmation",
+          artifactId: briefArtifact.id,
+          artifactType: "universe_creation_brief",
+          conceptArtifactId: conceptArtifact.id,
+          conceptRevision: conceptArtifact.revision,
+          briefRevision: briefArtifact.revision,
+          awaitingExplicitUniverseAuthorization: true,
+          ...(inReplyToMessageId ? { inReplyToMessageId } : {}),
+        },
+      });
+
+      await repos.creationAnalytics.record({
+        sessionId: session.id,
+        userId,
+        eventName: "concept_approved",
+        stage: "concept_review",
+        artifactType: "story_concept",
+        metadata: { revision: conceptArtifact.revision },
+      });
+      await repos.creationAnalytics.record({
+        sessionId: session.id,
+        userId,
+        eventName: "universe_brief_generated",
+        stage: "universe_creation_confirmation",
+        artifactType: "universe_creation_brief",
+        metadata: {
+          conceptRevision: conceptArtifact.revision,
+          briefRevision: briefArtifact.revision,
+        },
+      });
+
+      return {
+        session: updatedSession,
+        conceptArtifact: approvedConcept,
+        briefArtifact,
+        brief: generatedBrief,
+        message,
+      };
+    });
+  }
+
+  async authorizeUniverseCreation(params: {
+    userId: string;
+    sessionId: string;
+    expectedConceptRevision: number;
+    expectedBriefRevision: number;
+    explicitAuthorization: boolean;
+    authorizationMethod: "button" | "natural_language";
+    authorizationText?: string;
+    idempotencyKey?: string;
+    preparedUniverseInput?: UniverseCreationInput | null;
+    inReplyToMessageId?: string | null;
+  }): Promise<{
+    session: CreationSessionEntity;
+    authorization: UniverseCreationAuthorizationEntity | null;
+    universeId: string;
+    run: GenerationRunEntity;
+    deduplicated: boolean;
+    shouldEnqueue: boolean;
+  }> {
+    const {
+      userId,
+      sessionId,
+      expectedConceptRevision,
+      expectedBriefRevision,
+      explicitAuthorization,
+      authorizationMethod,
+      authorizationText,
+      idempotencyKey,
+      preparedUniverseInput,
+      inReplyToMessageId,
+    } = params;
+
+    const execute = async () =>
+      this.uow.runInTransaction(async (repos) => {
+        const session = await this.requireOwnedSession(repos, userId, sessionId);
+        const [conceptArtifact, briefArtifact, existingAuthByRevs, existingAuthByKey, latestAuth] =
+          await Promise.all([
+            repos.creationArtifacts.findLatestByType(session.id, "story_concept"),
+            repos.creationArtifacts.findLatestByType(session.id, "universe_creation_brief"),
+            repos.universeAuthorizations
+              ? repos.universeAuthorizations.findBySessionAndRevisions(
+                  session.id,
+                  expectedConceptRevision,
+                  expectedBriefRevision,
+                )
+              : Promise.resolve(null),
+            idempotencyKey && repos.universeAuthorizations
+              ? repos.universeAuthorizations.findByIdempotencyKey(idempotencyKey)
+              : Promise.resolve(null),
+            repos.universeAuthorizations
+              ? repos.universeAuthorizations.findLatestBySession(session.id)
+              : Promise.resolve(null),
+          ]);
+
+        const existingAuthorization = existingAuthByKey ?? existingAuthByRevs ?? latestAuth;
+
+        const validation = validateUniverseCreationAuthorization({
+          session,
+          userId,
+          conceptArtifact,
+          briefArtifact,
+          expectedConceptRevision,
+          expectedBriefRevision,
+          explicitAuthorization,
+          authorizationMethod,
+          ...(authorizationText !== undefined ? { authorizationText } : {}),
+          existingAuthorization,
+        });
+
+        if (validation.kind === "idempotent_replay") {
+          const existingRunId =
+            validation.existingAuthorization.generationRunId ?? session.activeGenerationRunId;
+          const existingRun = existingRunId
+            ? await repos.generationRuns.findById(existingRunId)
+            : null;
+          if (!existingRun || !existingRun.universeId) {
+            throw new ConflictError("Existing universe authorization is missing its generation run.");
+          }
+          return {
+            session,
+            authorization: validation.existingAuthorization,
+            universeId: existingRun.universeId,
+            run: existingRun,
+            deduplicated: true,
+            shouldEnqueue:
+              existingRun.status === "queued" && !validation.existingAuthorization.jobId,
+          };
+        }
+
+        const validatedConceptArtifact = validation.conceptArtifact;
+        const validatedBriefArtifact = validation.briefArtifact;
+        const universeBrief = validation.brief;
+        const concept = storyConceptArtifactSchema.parse(validatedConceptArtifact.content);
+
+        const runIdempotencyKey = `creation:${session.id}:universe:c${validatedConceptArtifact.revision}:b${validatedBriefArtifact.revision}`;
+        const existingRun = await repos.generationRuns.findByIdempotencyKey(runIdempotencyKey);
+        if (existingRun) {
+          return {
+            session,
+            authorization: existingAuthorization,
+            universeId: existingRun.universeId,
+            run: existingRun,
+            deduplicated: true,
+            shouldEnqueue: existingRun.status === "queued",
+          };
+        }
+
+        assertValidStageTransition(session.stage, "universe_building");
+
+        const universeInput = preparedUniverseInput
+          ? universeCreationInputSchema.parse({
+              ...preparedUniverseInput,
+              name: universeBrief.workingUniverseTitle,
+              genre: universeBrief.genre || preparedUniverseInput.genre,
+              tone: universeBrief.tone || preparedUniverseInput.tone,
+              targetAudience: concept.targetAudience || preparedUniverseInput.targetAudience,
+              contentBoundaries: concept.contentBoundaries,
+              idempotencyKey: runIdempotencyKey,
+            })
+          : compileUniverseCreationInput({
+              concept,
+              brief: session.briefSummary,
+              universeBrief,
+              idempotencyKey: runIdempotencyKey,
+            });
+
+        const slugBase = buildUniverseSlugBase(universeBrief.workingUniverseTitle);
+        const slug = `${slugBase}-${randomUUID().slice(0, 6)}`;
+        const universe = await repos.universes.create({
+          ownerId: userId,
+          name: universeBrief.workingUniverseTitle,
+          slug,
+          description: concept.logline,
+          premise: concept.premise,
+          genre: universeBrief.genre,
+          subgenres: concept.subgenres,
+          tone: universeBrief.tone,
+          targetAudience: concept.targetAudience,
+          contentBoundaries: concept.contentBoundaries,
+          worldOverview: universeBrief.settingDirection,
+          geographySummary: universeBrief.settingDirection,
+          historyAndTimeline: { summary: "Pending generation", eras: [] },
+          societyAndCulture: "Pending generation",
+          factions: [],
+          powerOrTechSystems: { overview: "Pending generation", limitations: [], costs: [] },
+          centralConflicts: [concept.centralConflict],
+          centralMysteries: concept.centralMystery ? [concept.centralMystery] : [],
+          status: "draft",
+          currentVersion: 1,
+          isSample: false,
+        });
+
+        const run = await repos.generationRuns.create({
+          userId,
+          universeId: universe.id,
+          storyArcId: null,
+          episodeId: null,
+          workflowType: "universe",
+          status: "queued",
+          idempotencyKey: runIdempotencyKey,
+          currentNode: null,
+          input: universeInput,
+          result: null,
+          error: null,
+          threadId: `run-${randomUUID()}`,
+          checkpointRef: null,
+          promptVersion: "universe.v1",
+          modelMetadata: {},
+          usage: null,
+          startedAt: null,
+          completedAt: null,
+        });
+
+        const deterministicJobId = buildGenerationJobId(run.id, "start");
+        const authIdempotencyKey =
+          idempotencyKey?.trim() ||
+          `auth:${session.id}:c${validatedConceptArtifact.revision}:b${validatedBriefArtifact.revision}`;
+
+        const updatedSession = await repos.creationSessions.update(
+          session.id,
+          {
+            title: universeBrief.workingUniverseTitle,
+            universeId: universe.id,
+            stage: "universe_building",
+            activeGenerationRunId: run.id,
+            briefSummary: mergeCreativeBrief(session.briefSummary, {
+              workingTitle: universeBrief.workingUniverseTitle,
+              titleHint: universeBrief.workingUniverseTitle,
+              premise: concept.premise,
+              genre: universeBrief.genre,
+              tone: universeBrief.tone,
+              targetAudience: concept.targetAudience,
+              contentBoundaries: concept.contentBoundaries,
+              centralConflict: concept.centralConflict,
+              requestedFormat: concept.targetFormat,
+              requestedDurationMinutes: concept.targetDurationMinutes,
+            }),
+          },
+          session.version,
+        );
+
+        let authorizationRecord: UniverseCreationAuthorizationEntity | null = null;
+        if (repos.universeAuthorizations) {
+          const authResult = await repos.universeAuthorizations.create({
+            sessionId: session.id,
+            userId,
+            conceptArtifactId: validatedConceptArtifact.id,
+            conceptRevision: validatedConceptArtifact.revision,
+            briefArtifactId: validatedBriefArtifact.id,
+            briefRevision: validatedBriefArtifact.revision,
+            authorizationMethod,
+            authorizationText: authorizationText ?? null,
+            idempotencyKey: authIdempotencyKey,
+            universeId: universe.id,
+            generationRunId: run.id,
+            jobId: deterministicJobId,
+          });
+          authorizationRecord = authResult.authorization;
+        }
+
+        await repos.creationArtifacts.updateStatus(
+          validatedBriefArtifact.id,
+          "approved",
+          "Authorized for universe creation",
+        );
+
+        await repos.outbox.create({
+          eventType: "GENERATION_DISPATCH_REQUESTED",
+          aggregateType: "universe",
+          aggregateId: universe.id,
+          payload: {
+            runId: run.id,
+            userId,
+            workflowType: "universe",
+            idempotencyKey: run.idempotencyKey,
+            jobId: deterministicJobId,
+          },
+        });
+
+        await repos.creationMessages.create({
+          sessionId: session.id,
+          role: "assistant",
+          messageType: "status",
+          content: `Universe creation authorized for **${universeBrief.workingUniverseTitle}**. Now building your Universe Bible, rules, locations, cast, and relationships...`,
+          structuredPayload: {
+            generationRunId: run.id,
+            universeId: universe.id,
+            jobId: deterministicJobId,
+            ...(inReplyToMessageId ? { inReplyToMessageId } : {}),
+          },
+        });
+
+        await repos.creationAnalytics.record({
+          sessionId: session.id,
+          userId,
+          eventName: "universe_creation_authorized",
+          stage: "universe_creation_confirmation",
+          artifactType: "universe_creation_brief",
+          metadata: {
+            conceptRevision: validatedConceptArtifact.revision,
+            briefRevision: validatedBriefArtifact.revision,
+            authorizationMethod,
+            generationRunId: run.id,
+          },
+        });
+        await repos.creationAnalytics.record({
+          sessionId: session.id,
+          userId,
+          eventName: "universe_workflow_started",
+          stage: "universe_building",
+          metadata: { generationRunId: run.id, universeId: universe.id },
+        });
+
+        return {
+          session: updatedSession,
+          authorization: authorizationRecord,
+          universeId: universe.id,
+          run,
+          deduplicated: false,
+          shouldEnqueue: true,
+        };
+      });
+
+    try {
+      return await execute();
+    } catch (error) {
+      if (error instanceof ConflictError && error.code === "STALE_VERSION") {
+        // Check if a concurrent duplicate authorization request just succeeded for the exact revisions.
+        const replay = await this.uow.runInTransaction(async (repos) => {
+          const freshSession = await this.requireOwnedSession(repos, userId, sessionId);
+          const existingAuth = repos.universeAuthorizations
+            ? await repos.universeAuthorizations.findBySessionAndRevisions(
+                sessionId,
+                expectedConceptRevision,
+                expectedBriefRevision,
+              )
+            : null;
+          if (!existingAuth?.generationRunId) return null;
+          const existingRun = await repos.generationRuns.findById(existingAuth.generationRunId);
+          if (!existingRun) return null;
+          return {
+            session: freshSession,
+            authorization: existingAuth,
+            universeId: existingRun.universeId,
+            run: existingRun,
+            deduplicated: true,
+            shouldEnqueue: false,
+          };
+        });
+        if (replay) return replay;
+      }
+      throw error;
+    }
+  }
+
+  async recordUniverseDispatchJobId(authorizationId: string, jobId: string): Promise<void> {
+    await this.uow.runInTransaction(async (repos) => {
+      if (!repos.universeAuthorizations) return;
+      await repos.universeAuthorizations.updateDispatchRefs(authorizationId, { jobId });
     });
   }
 
@@ -1263,6 +2025,7 @@ export class CreationSessionService {
         episodeTitle: parsedDraft.title,
         synopsis: parsedDraft.synopsis,
         format: parsedDraft.format,
+        outputFormat: parsedDraft.format,
       };
       if (parsedDraft.structuredContent || !nextRendered) {
         const rendered = renderStructuredEpisode(nextStructured, {
@@ -1276,9 +2039,10 @@ export class CreationSessionService {
         renderedEpisode = rendered;
       } else {
         totalWordCount = countWords(nextRendered);
-        narrationWordCount = countNarrationWordsFromStructuredEpisode(nextStructured);
+        narrationWordCount = countFormatWordCount(nextStructured, parsedDraft.format);
         renderedEpisode = {
           format: parsedDraft.format,
+          outputFormat: parsedDraft.format,
           text: nextRendered,
           narrationWordCount,
           totalWordCount,

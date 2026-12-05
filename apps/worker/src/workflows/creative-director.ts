@@ -6,41 +6,66 @@ import {
   arcCreationInputSchema,
   artifactPatchSchema,
   characterCollectionArtifactSchema,
+  conceptReadinessEvaluationSchema,
   creationArtifactTypeSchema,
   creationOrchestrationJobPayloadSchema,
   creationStageSchema,
+  creativeBriefSchema,
+  creativeDecisionUpdateSchema,
+  creativeStateAssessmentSchema,
+  directorActionSchema,
   episodeDraftArtifactSchema,
   episodeRoadmapArtifactSchema,
   outputFormatSchema,
   relationshipOverviewArtifactSchema,
+  sessionCreativeStateSchema,
   storyArcArtifactSchema,
   storyArcPlanSchema,
   storyConceptArtifactSchema,
   universeBibleSchema,
+  universeCreationBriefArtifactSchema,
   universeCreationInputSchema,
   userIntentSchema,
   worldFoundationArtifactSchema,
   type ArcCreationInput,
   type ArtifactPatch,
+  type ConceptReadinessEvaluation,
+  type CreationAnalyticsEventName,
   type CreationArtifactType,
   type CreationStage,
   type CreativeBrief,
+  type CreativeDecisionUpdate,
+  type CreativeStateAssessment,
+  type DirectorAction,
+  type OutputFormat,
+  type SessionCreativeState,
   type StoryConceptArtifact,
+  type UniverseCreationBriefArtifact,
   type UniverseCreationInput,
   type UserIntent,
 } from "@story-engine/contracts";
 import {
+  buildDecisionUpdatesFromConcept,
   buildUniverseSummaryFromArtifacts,
+  compileUniverseCreationInput,
   CreationSessionService,
+  evaluateConceptReadiness,
+  findPatchDecisionViolations,
+  generateUniverseCreationBrief,
+  isExplicitUniverseAuthorizationText,
+  isNonAuthorizingAffirmationOrDelegationText,
   isValidStageTransition,
+  mergeConceptReadinessEvaluations,
   mergeCreativeBrief,
   validateApprovalGate,
   type CreationArtifactEntity,
+  type CreationDecisionEntity,
   type CreationMessageEntity,
   type CreationSessionEntity,
   type GenerationRunEntity,
   type RepositoryRegistry,
   type UnitOfWork,
+  type UniverseCreationAuthorizationEntity,
 } from "@story-engine/domain";
 import {
   AppError,
@@ -63,20 +88,27 @@ const intentClassifierOutputSchema = z.object({
   targetEntityNameOrId: z.string().trim().max(200).optional(),
   delegatedDimensions: z.array(z.string().trim().max(120)).default([]),
   goBackTargetStage: creationStageSchema.optional(),
+  explicitUniverseBuildAuthorization: z.boolean().optional(),
+  rejectedSignals: z.array(z.string().trim().max(300)).default([]),
   summaryForUser: z.string().trim().max(600),
 });
 
 const ideaExtractorOutputSchema = z.object({
+  workingTitle: z.string().trim().max(160).optional(),
   titleHint: z.string().trim().max(160).optional(),
   premise: z.string().trim().max(5000).optional(),
+  creativePotential: z.string().trim().max(1500).optional(),
   genre: z.string().trim().max(100).optional(),
   subgenres: z.array(z.string().trim().max(80)).default([]),
   tone: z.string().trim().max(300).optional(),
+  narrativeHook: z.string().trim().max(2000).optional(),
   targetAudience: z.string().trim().max(200).optional(),
   settingSummary: z.string().trim().max(2000).optional(),
   protagonistConcept: z.string().trim().max(2000).optional(),
   antagonistConcept: z.string().trim().max(2000).optional(),
   centralConflict: z.string().trim().max(2000).optional(),
+  centralMystery: z.string().trim().max(2000).optional(),
+  stakes: z.string().trim().max(2000).optional(),
   themes: z.array(z.string().trim().max(160)).default([]),
   requestedFormat: outputFormatSchema.optional(),
   requestedDurationMinutes: z.number().int().min(1).max(60).optional(),
@@ -84,11 +116,18 @@ const ideaExtractorOutputSchema = z.object({
   explicitUserConstraints: z.array(z.string().trim().min(1).max(500)).default([]),
   delegatedDimensions: z.array(z.string().trim().max(120)).default([]),
   openQuestions: z.array(z.string().trim().max(400)).default([]),
+  rejectedIdeas: z.array(z.string().trim().min(1).max(400)).default([]),
+  decisionUpdates: z.array(creativeDecisionUpdateSchema).default([]),
 });
 
 const gapAnalyzerOutputSchema = z.object({
   readyForConcept: z.boolean(),
   questions: z.array(z.string().trim().min(1).max(400)).max(2).default([]),
+  focusedQuestion: z.string().trim().min(1).max(400).optional(),
+  questionDimension: z.string().trim().max(120).optional(),
+  creativeObservation: z.string().trim().max(600).optional(),
+  recommendation: z.string().trim().max(500).optional(),
+  whyItMatters: z.string().trim().max(500).optional(),
   rationale: z.string().trim().max(600),
   suggestedDefaultsSummary: z.string().trim().max(800).optional(),
 });
@@ -97,6 +136,9 @@ const conceptGenerationOutputSchema = z.object({
   concept: storyConceptArtifactSchema,
   assistantMessage: z.string().trim().min(1).max(3000),
   alternatives: z.array(z.string().trim().min(1).max(600)).default([]),
+  aiDecisionsProposed: z.array(creativeDecisionUpdateSchema).default([]),
+  creativeTradeoffs: z.array(z.string().trim().max(400)).default([]),
+  dependentSectionsSummary: z.string().trim().max(600).optional(),
 });
 
 const feedbackToPatchOutputSchema = z.object({
@@ -104,6 +146,41 @@ const feedbackToPatchOutputSchema = z.object({
   summary: z.string().trim().min(1).max(2000),
   followUpQuestion: z.string().trim().max(500).optional(),
   needsFullRegenerate: z.boolean().default(false),
+  rejectedIdeasToAvoid: z.array(z.string().trim().min(1).max(400)).default([]),
+  decisionUpdates: z.array(creativeDecisionUpdateSchema).default([]),
+  dependentSections: z.array(z.string().trim().max(120)).default([]),
+});
+
+const creativeStateAssessorLlmSchema = creativeStateAssessmentSchema.partial().extend({
+  recommendedAction: directorActionSchema,
+  reasoning: z.string().trim().max(1000),
+  userGoal: z.string().trim().max(500).optional(),
+});
+
+const conceptReadinessLlmSchema = conceptReadinessEvaluationSchema;
+
+const universeBriefGeneratorLlmSchema = z.object({
+  workingUniverseTitle: z.string().trim().min(1).max(160).optional(),
+  universeType: z.string().trim().min(1).max(240).optional(),
+  genre: z.string().trim().min(1).max(100).optional(),
+  tone: z.string().trim().min(1).max(300).optional(),
+  settingDirection: z.string().trim().min(1).max(2500).optional(),
+  worldCharacteristics: z.array(z.string().trim().min(1).max(1000)).optional(),
+  importantWorldRulesOrAssumptions: z.array(z.string().trim().min(1).max(1000)).optional(),
+  plannedCharacters: z
+    .array(
+      z.object({
+        nameOrRole: z.string().trim().min(1).max(300),
+        role: z.string().trim().min(1).max(300),
+        notes: z.string().trim().max(2000).optional(),
+      }),
+    )
+    .optional(),
+  relationshipsAndConflicts: z.array(z.string().trim().min(1).max(1500)).optional(),
+  narrativeFoundation: z.string().trim().min(1).max(5000).optional(),
+  creativeDirection: z.string().trim().min(1).max(3000).optional(),
+  willEstablish: z.array(z.string().trim().min(1).max(500)).optional(),
+  nextStepsSummary: z.string().trim().min(1).max(1200).optional(),
 });
 
 const reviewSummaryOutputSchema = z.object({
@@ -122,15 +199,6 @@ const storyDirectorReplyOutputSchema = z.object({
   arcConcept: z.string().trim().max(4000).optional(),
   briefNote: z.string().trim().max(500).optional(),
 });
-
-function buildSlugBase(name: string): string {
-  const cleaned = name
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 60);
-  return cleaned || "story-universe";
-}
 
 function isDelegationPhrase(text: string): boolean {
   const lower = text.toLowerCase();
@@ -168,12 +236,79 @@ const STORY_CONCEPT_PATCHABLE_FIELDS: ReadonlyArray<keyof StoryConceptArtifact> 
   "settingHook",
   "protagonistHook",
   "centralConflict",
+  "centralMystery",
+  "stakes",
+  "narrativePotential",
   "episode1Hook",
   "themes",
   "targetFormat",
   "targetDurationMinutes",
   "notes",
 ];
+
+function extractRejectedIdeaPhrases(text: string): string[] {
+  const results = new Set<string>();
+  const patterns = [
+    /\bavoid\s+(?:any\s+)?([a-z0-9\s-]{3,55})(?:[.,;!?\n]|$|\s+and\s+)/gi,
+    /\bno\s+(?:supernatural|magic|time\s+travel|vampires?|zombies?|aliens?|chosen[-\s]one|romance|sci-fi|fantasy|horror|[a-z0-9-]{3,30}\s+elements?|[a-z0-9-]{3,30}\s+tropes?)/gi,
+    /\bdon'?t\s+(?:include|use|add|make\s+it)\s+([a-z0-9\s-]{3,50})(?:[.,;!?\n]|$|\s+and\s+)/gi,
+    /\bwithout\s+(?:any\s+)?([a-z0-9\s-]{3,50})(?:[.,;!?\n]|$|\s+and\s+)/gi,
+  ];
+  for (const regex of patterns) {
+    for (const match of text.matchAll(regex)) {
+      const captured = (match[1] ?? match[0]).replace(/^(?:no|avoid|without)\s+(?:any\s+)?/i, "").trim();
+      const cleaned = captured.replace(/\s+(?:elements?|tropes?)$/i, (suffix) => suffix).trim();
+      if (cleaned.length >= 3 && cleaned.length <= 80) {
+        results.add(cleaned);
+      }
+    }
+  }
+  return Array.from(results);
+}
+
+function toDecisionSlug(phrase: string): string {
+  const cleaned = phrase
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .slice(0, 64);
+  return cleaned || "rejected_direction";
+}
+
+function toSimulatedDecisionEntities(
+  sessionId: string,
+  updates: CreativeDecisionUpdate[],
+  idPrefix = "preview",
+): CreationDecisionEntity[] {
+  const now = new Date();
+  return updates.map((u, idx) => ({
+    id: `${idPrefix}-${idx}`,
+    sessionId,
+    decisionKey: u.decisionKey ?? toDecisionSlug(u.topic),
+    topic: u.topic,
+    value: u.value,
+    status: u.status,
+    origin: u.origin,
+    rationale: u.rationale ?? null,
+    relatedSections: u.relatedSections,
+    revision: 1,
+    artifactType: u.artifactType ?? null,
+    artifactRevision: u.artifactRevision ?? null,
+    createdAt: now,
+    updatedAt: now,
+  }));
+}
+
+function summarizeDecisionsForPrompt(decisions: CreationDecisionEntity[]) {
+  return decisions.slice(0, 30).map((d) => ({
+    topic: d.topic,
+    value: d.value,
+    status: d.status,
+    origin: d.origin,
+    relatedSections: d.relatedSections,
+    revision: d.revision,
+  }));
+}
 
 function buildConceptDiffPatches(params: {
   baseRevision: number;
@@ -241,33 +376,6 @@ function detectGoBackTargetStage(text: string): CreationStage | null {
   return null;
 }
 
-function inferUniverseInputFromConceptAndBrief(params: {
-  concept: StoryConceptArtifact;
-  brief: CreativeBrief;
-  idempotencyKey: string;
-}): UniverseCreationInput {
-  const { concept, brief, idempotencyKey } = params;
-  const constraintsSuffix =
-    brief.userConstraints.length > 0
-      ? ` User constraints: ${brief.userConstraints.slice(0, 6).join("; ")}.`
-      : "";
-  return universeCreationInputSchema.parse({
-    name: concept.title,
-    concept:
-      `${concept.premise}\nSetting: ${concept.settingHook}\nProtagonist: ${concept.protagonistHook}\nCentral Conflict: ${concept.centralConflict}.${constraintsSuffix}`.slice(
-        0,
-        4900,
-      ),
-    genre: concept.genre || brief.genre || "Speculative Fiction",
-    subgenres: concept.subgenres.length > 0 ? concept.subgenres : brief.subgenres,
-    tone: concept.tone || brief.tone || "Atmospheric and suspenseful",
-    targetAudience: concept.targetAudience || brief.targetAudience || "Adult",
-    contentBoundaries: concept.contentBoundaries,
-    inspiration: brief.themes.length > 0 ? `Themes: ${brief.themes.join(", ")}` : undefined,
-    idempotencyKey,
-  });
-}
-
 function inferArcInputFromUniverseAndBrief(params: {
   universeId: string;
   universeName: string;
@@ -318,14 +426,42 @@ function shouldCountAsSparselySpecified(brief: CreativeBrief, userMessageText: s
   return words < 10 && !hasExplicitToneOrCharacter;
 }
 
+function detectRequestedEpisodeFormatFromText(text: string): OutputFormat | undefined {
+  const lower = text.toLowerCase();
+  if (/\b(interactive[\s_-]?fiction|choose[\s_-]?your[\s_-]?own|branching[\s_-]?story)\b/.test(lower)) {
+    return "interactive_fiction";
+  }
+  if (/\b(stage[\s_-]?play|theatre[\s_-]?play|theater[\s_-]?play)\b/.test(lower)) {
+    return "stage_play";
+  }
+  if (/\b(audiobook[\s_-]?narration|audiobook)\b/.test(lower)) {
+    return "audiobook_narration";
+  }
+  if (/\b(novel[\s_-]?prose|novel[\s_-]?style|novel[\s_-]?format|as a novel|into a novel)\b/.test(lower)) {
+    return "novel_prose";
+  }
+  if (/\b(short[\s_-]?story)\b/.test(lower)) {
+    return "short_story";
+  }
+  if (/\b(audio[\s_-]?drama)\b/.test(lower)) {
+    return "audio_drama";
+  }
+  if (/\b(narration[\s_-]?script)\b/.test(lower)) {
+    return "narration_script";
+  }
+  if (/\bscreenplay\b/.test(lower)) {
+    return "screenplay";
+  }
+  if (/\bprose\b/.test(lower)) {
+    return "prose";
+  }
+  return undefined;
+}
+
 function isSubstantialEpisodeRewriteFeedback(text: string): boolean {
   const lower = text.toLowerCase();
   if (lower.includes("regenerate")) return true;
-  if (
-    lower.includes("screenplay") ||
-    lower.includes("prose") ||
-    lower.includes("narration script")
-  ) {
+  if (detectRequestedEpisodeFormatFromText(text)) {
     return true;
   }
   return /\b(rewrite|darker|brighter|more tension|raise the tension|change the ending|new ending|redo scene|rework)\b/.test(
@@ -386,180 +522,163 @@ export class CreationWorkflowObserver {
     await this.syncWorkflowRun(event.runId);
   }
 
-  async dispatchConceptApprovalUniverseWorkflow(params: {
+  async prepareConceptBriefForConfirmation(params: {
     sessionId: string;
     userId: string;
     conceptArtifact: CreationArtifactEntity;
     comment?: string;
+    inReplyToMessageId?: string | null;
   }): Promise<{
     session: CreationSessionEntity;
-    universeId: string;
-    generationRunId: string;
+    conceptArtifact: CreationArtifactEntity;
+    briefArtifact: CreationArtifactEntity;
+    brief: UniverseCreationBriefArtifact;
+    message: CreationMessageEntity;
   }> {
     const { sessionId, userId, conceptArtifact } = params;
     const concept = storyConceptArtifactSchema.parse(conceptArtifact.content);
-    const idempotencyKey = `creation:${sessionId}:universe:r${conceptArtifact.revision}`;
+    const [sessionRecord, decisions] = await Promise.all([
+      this.deps.repos.creationSessions.findById(sessionId),
+      this.deps.repos.creationDecisions
+        ? this.deps.repos.creationDecisions.listBySession(sessionId)
+        : Promise.resolve([]),
+    ]);
 
-    const sessionRecord = await this.deps.repos.creationSessions.findById(sessionId);
-    const brief = sessionRecord?.briefSummary;
+    const brief = sessionRecord?.briefSummary ?? creativeBriefSchema.parse({});
+    const baselineBrief = generateUniverseCreationBrief({
+      conceptArtifactId: conceptArtifact.id,
+      conceptRevision: conceptArtifact.revision,
+      concept,
+      brief,
+      decisions,
+    });
 
-    // Compile UniverseCreationInput via Creative Director prep prompt (or clean fallback)
-    let universeInput: UniverseCreationInput;
+    let enrichedBrief: UniverseCreationBriefArtifact = baselineBrief;
     try {
-      const preparedData = await runStructuredPrompt({
+      const llmBrief = await runStructuredPrompt({
         chatModel: this.deps.chatModel,
-        promptId: "director.universe-request-prep.v1",
-        context: { concept, brief },
-        schema: universeCreationInputSchema,
-        schemaName: "universe_creation_input",
+        promptId: "director.universe-brief-generator.v1",
+        context: {
+          concept,
+          brief,
+          decisions: summarizeDecisionsForPrompt(decisions),
+          baselineBrief,
+        },
+        schema: universeBriefGeneratorLlmSchema,
+        schemaName: "universe_creation_brief",
         maxTokens: 1200,
         temperature: 0.3,
       });
-      universeInput = {
-        ...preparedData,
-        name: concept.title,
-        genre: concept.genre || preparedData.genre,
-        tone: concept.tone || preparedData.tone,
-        targetAudience: concept.targetAudience || preparedData.targetAudience,
-        contentBoundaries: concept.contentBoundaries,
-        idempotencyKey,
-      };
-    } catch {
-      universeInput = inferUniverseInputFromConceptAndBrief({
-        concept,
-        brief: sessionRecord?.briefSummary ?? ({} as CreativeBrief),
-        idempotencyKey,
+      enrichedBrief = universeCreationBriefArtifactSchema.parse({
+        ...baselineBrief,
+        ...llmBrief,
+        sourceConceptArtifactId: conceptArtifact.id,
+        sourceConceptRevision: conceptArtifact.revision,
+        confirmationPrompt: "Are you ready for me to build this universe?",
       });
+    } catch {
+      enrichedBrief = baselineBrief;
     }
 
-    const result = await this.deps.uow.runInTransaction(async (tx) => {
-      const session = await tx.creationSessions.findById(sessionId);
-      if (!session || session.userId !== userId) {
-        throw new UnrecoverableError("Creation session ownership mismatch.");
-      }
+    return this.sessionService.approveConceptAndPrepareBrief({
+      userId,
+      sessionId,
+      conceptArtifactId: conceptArtifact.id,
+      expectedRevision: conceptArtifact.revision,
+      ...(params.comment !== undefined ? { comment: params.comment } : {}),
+      customBriefOverride: enrichedBrief,
+      ...(params.inReplyToMessageId !== undefined
+        ? { inReplyToMessageId: params.inReplyToMessageId }
+        : {}),
+    });
+  }
 
-      const existingRun = await tx.generationRuns.findByIdempotencyKey(idempotencyKey);
-      if (existingRun) {
-        await tx.creationArtifacts.updateStatus(conceptArtifact.id, "approved", "Concept approved");
-        const updatedSession = await tx.creationSessions.update(
-          session.id,
-          {
-            stage: "universe_building",
-            universeId: existingRun.universeId,
-            activeGenerationRunId: existingRun.id,
+  async dispatchAuthorizedUniverseWorkflow(params: {
+    sessionId: string;
+    userId: string;
+    expectedConceptRevision: number;
+    expectedBriefRevision: number;
+    authorizationMethod: "button" | "natural_language";
+    authorizationText?: string;
+    idempotencyKey?: string;
+    inReplyToMessageId?: string | null;
+  }): Promise<{
+    session: CreationSessionEntity;
+    authorization: UniverseCreationAuthorizationEntity | null;
+    universeId: string;
+    generationRunId: string;
+    deduplicated: boolean;
+  }> {
+    const {
+      sessionId,
+      userId,
+      expectedConceptRevision,
+      expectedBriefRevision,
+      authorizationMethod,
+      authorizationText,
+      idempotencyKey,
+      inReplyToMessageId,
+    } = params;
+
+    const [sessionRecord, conceptArtifact, briefArtifact] = await Promise.all([
+      this.deps.repos.creationSessions.findById(sessionId),
+      this.deps.repos.creationArtifacts.findLatestByType(sessionId, "story_concept"),
+      this.deps.repos.creationArtifacts.findLatestByType(sessionId, "universe_creation_brief"),
+    ]);
+
+    let preparedUniverseInput: UniverseCreationInput | null = null;
+    if (conceptArtifact && briefArtifact && sessionRecord) {
+      const concept = storyConceptArtifactSchema.parse(conceptArtifact.content);
+      const briefArtifactParsed = universeCreationBriefArtifactSchema.parse(briefArtifact.content);
+      const runIdempotencyKey = `creation:${sessionId}:universe:c${conceptArtifact.revision}:b${briefArtifact.revision}`;
+      try {
+        const preparedData = await runStructuredPrompt({
+          chatModel: this.deps.chatModel,
+          promptId: "director.universe-request-prep.v1",
+          context: {
+            concept,
+            universeBrief: briefArtifactParsed,
+            brief: sessionRecord.briefSummary,
           },
-          session.version,
-        );
-        return {
-          session: updatedSession,
-          universeId: existingRun.universeId,
-          run: existingRun,
-          shouldEnqueue: existingRun.status === "queued",
+          schema: universeCreationInputSchema,
+          schemaName: "universe_creation_input",
+          maxTokens: 1200,
+          temperature: 0.3,
+        });
+        preparedUniverseInput = {
+          ...preparedData,
+          name: briefArtifactParsed.workingUniverseTitle || concept.title,
+          genre: briefArtifactParsed.genre || concept.genre || preparedData.genre,
+          tone: briefArtifactParsed.tone || concept.tone || preparedData.tone,
+          targetAudience: concept.targetAudience || preparedData.targetAudience,
+          contentBoundaries: concept.contentBoundaries,
+          idempotencyKey: runIdempotencyKey,
         };
+      } catch {
+        preparedUniverseInput = compileUniverseCreationInput({
+          concept,
+          brief: sessionRecord.briefSummary,
+          universeBrief: briefArtifactParsed,
+          idempotencyKey: runIdempotencyKey,
+        });
       }
+    }
 
-      const slugBase = buildSlugBase(concept.title);
-      const slug = `${slugBase}-${randomUUID().slice(0, 6)}`;
-      const universe = await tx.universes.create({
-        ownerId: userId,
-        name: concept.title,
-        slug,
-        description: concept.logline,
-        premise: concept.premise,
-        genre: concept.genre,
-        subgenres: concept.subgenres,
-        tone: concept.tone,
-        targetAudience: concept.targetAudience,
-        contentBoundaries: concept.contentBoundaries,
-        worldOverview: concept.settingHook,
-        geographySummary: concept.settingHook,
-        historyAndTimeline: { summary: "Pending generation", eras: [] },
-        societyAndCulture: "Pending generation",
-        factions: [],
-        powerOrTechSystems: { overview: "Pending generation", limitations: [], costs: [] },
-        centralConflicts: [concept.centralConflict],
-        centralMysteries: [],
-        status: "draft",
-        currentVersion: 1,
-        isSample: false,
-      });
-
-      const run = await tx.generationRuns.create({
-        userId,
-        universeId: universe.id,
-        storyArcId: null,
-        episodeId: null,
-        workflowType: "universe",
-        status: "queued",
-        idempotencyKey,
-        currentNode: null,
-        input: universeInput,
-        result: null,
-        error: null,
-        threadId: `run-${randomUUID()}`,
-        checkpointRef: null,
-        promptVersion: "universe.v1",
-        modelMetadata: {},
-        usage: null,
-        startedAt: null,
-        completedAt: null,
-      });
-
-      await tx.creationArtifacts.updateStatus(conceptArtifact.id, "approved", "Approved by user");
-
-      const updatedSession = await tx.creationSessions.update(
-        session.id,
-        {
-          title: concept.title,
-          universeId: universe.id,
-          stage: "universe_building",
-          activeGenerationRunId: run.id,
-          briefSummary: mergeCreativeBrief(session.briefSummary, {
-            titleHint: concept.title,
-            premise: concept.premise,
-            genre: concept.genre,
-            tone: concept.tone,
-            targetAudience: concept.targetAudience,
-            contentBoundaries: concept.contentBoundaries,
-            centralConflict: concept.centralConflict,
-          }),
-        },
-        session.version,
-      );
-
-      await tx.creationMessages.create({
-        sessionId: session.id,
-        role: "assistant",
-        messageType: "status",
-        content: `Concept approved for **${concept.title}**. Now building your Universe Bible, rules, locations, cast, and relationships...`,
-        structuredPayload: { generationRunId: run.id, universeId: universe.id },
-      });
-
-      await tx.creationAnalytics.record({
-        sessionId: session.id,
-        userId,
-        eventName: "concept_approved",
-        stage: "concept_review",
-        artifactType: "story_concept",
-        metadata: { revision: conceptArtifact.revision },
-      });
-      await tx.creationAnalytics.record({
-        sessionId: session.id,
-        userId,
-        eventName: "universe_workflow_started",
-        stage: "universe_building",
-        metadata: { generationRunId: run.id, universeId: universe.id },
-      });
-
-      return {
-        session: updatedSession,
-        universeId: universe.id,
-        run,
-        shouldEnqueue: true,
-      };
+    const result = await this.sessionService.authorizeUniverseCreation({
+      userId,
+      sessionId,
+      expectedConceptRevision,
+      expectedBriefRevision,
+      explicitAuthorization: true,
+      authorizationMethod,
+      ...(authorizationText !== undefined ? { authorizationText } : {}),
+      ...(idempotencyKey !== undefined ? { idempotencyKey } : {}),
+      preparedUniverseInput,
+      ...(inReplyToMessageId !== undefined ? { inReplyToMessageId } : {}),
     });
 
     if (result.shouldEnqueue && this.deps.queues.universe) {
+      const jobId = buildGenerationJobId(result.run.id, "start");
       await this.deps.queues.universe.add(
         "start",
         {
@@ -569,15 +688,20 @@ export class CreationWorkflowObserver {
           idempotencyKey: result.run.idempotencyKey,
         },
         {
-          jobId: buildGenerationJobId(result.run.id, "start"),
+          jobId,
         },
       );
+      if (result.authorization) {
+        await this.sessionService.recordUniverseDispatchJobId(result.authorization.id, jobId);
+      }
     }
 
     return {
       session: result.session,
+      authorization: result.authorization,
       universeId: result.universeId,
       generationRunId: result.run.id,
+      deduplicated: result.deduplicated,
     };
   }
 
@@ -1231,6 +1355,7 @@ export class CreationWorkflowObserver {
           durationMinutes,
           narrationWordsPerMinute: 145,
           format,
+          outputFormat: format,
           prompt: episodePrompt,
           focusCharacterIds: firstItem?.focusCharacterIds ?? [],
           ...(firstItem?.endingType ? { endingPreference: firstItem.endingType } : {}),
@@ -1303,6 +1428,7 @@ export class CreationWorkflowObserver {
           userId: session.userId,
           workflowType: "episode",
           idempotencyKey: created.run.idempotencyKey,
+          outputFormat: format,
         },
         {
           jobId: buildGenerationJobId(created.run.id, "start"),
@@ -1532,21 +1658,64 @@ export class CreationWorkflowObserver {
   }
 }
 
+type DirectorTurnMessageType = "text" | "question" | "review_prompt" | "status" | "error";
+
+interface TurnActionDecision {
+  action: DirectorAction;
+  reason: string;
+  targetArtifactType?: CreationArtifactType;
+  targetSection?: string;
+  targetEntity?: string;
+  goBackTargetStage?: CreationStage;
+}
+
+interface TurnExecutionOutcome {
+  doneMessage: string;
+  messageType: DirectorTurnMessageType;
+  structuredPayload?: Record<string, unknown>;
+  alreadyPersistedByService: boolean;
+  nextTitle?: string;
+  nextStage?: CreationStage;
+  nextBrief?: CreativeBrief;
+  nextCreativeState?: SessionCreativeState;
+  decisionUpdates: CreativeDecisionUpdate[];
+  createdArtifacts: Array<{
+    artifactType: CreationArtifactType;
+    title: string;
+    content: Record<string, unknown>;
+    status: "in_review" | "approved";
+    changeSummary: string;
+  }>;
+  analyticsEvents: Array<{
+    eventName: CreationAnalyticsEventName;
+    stage: CreationStage;
+    artifactType?: CreationArtifactType;
+    metadata?: Record<string, unknown>;
+  }>;
+}
+
 interface TurnGraphState {
   sessionId: string;
   userId: string;
   messageId: string;
   userText: string;
+  alreadyProcessed: boolean;
   session: CreationSessionEntity | null;
   activeArtifact: CreationArtifactEntity | null;
   latestArtifacts: CreationArtifactEntity[];
   recentMessages: CreationMessageEntity[];
+  decisions: CreationDecisionEntity[];
+  latestAuthorization: UniverseCreationAuthorizationEntity | null;
   intentResult: z.infer<typeof intentClassifierOutputSchema> | null;
+  assessment: CreativeStateAssessment | null;
+  lastConceptReadiness: ConceptReadinessEvaluation | null;
+  actionDecision: TurnActionDecision | null;
+  executionOutcome: TurnExecutionOutcome | null;
   doneMessage: string | null;
 }
 
 /**
- * Executes conversational turns in Story Creation Studio via a bounded LangGraph StateGraph
+ * Executes conversational turns in Story Creation Studio via a bounded 6-node LangGraph StateGraph
  * checkpointed to PostgreSQL, delegating heavy generation & canonical mutations to existing workflows.
  */
 export class CreativeDirectorOrchestrator {
@@ -1581,6 +1750,7 @@ export class CreativeDirectorOrchestrator {
       userId: Annotation<string>(),
       messageId: Annotation<string>(),
       userText: Annotation<string>({ reducer: (_p, n) => n, default: () => "" }),
+      alreadyProcessed: Annotation<boolean>({ reducer: (_p, n) => n, default: () => false }),
       session: Annotation<CreationSessionEntity | null>({
         reducer: (_p, n) => n,
         default: () => null,
@@ -1597,7 +1767,31 @@ export class CreativeDirectorOrchestrator {
         reducer: (_p, n) => n,
         default: () => [],
       }),
+      decisions: Annotation<CreationDecisionEntity[]>({
+        reducer: (_p, n) => n,
+        default: () => [],
+      }),
+      latestAuthorization: Annotation<UniverseCreationAuthorizationEntity | null>({
+        reducer: (_p, n) => n,
+        default: () => null,
+      }),
       intentResult: Annotation<z.infer<typeof intentClassifierOutputSchema> | null>({
+        reducer: (_p, n) => n,
+        default: () => null,
+      }),
+      assessment: Annotation<CreativeStateAssessment | null>({
+        reducer: (_p, n) => n,
+        default: () => null,
+      }),
+      lastConceptReadiness: Annotation<ConceptReadinessEvaluation | null>({
+        reducer: (_p, n) => n,
+        default: () => null,
+      }),
+      actionDecision: Annotation<TurnActionDecision | null>({
+        reducer: (_p, n) => n,
+        default: () => null,
+      }),
+      executionOutcome: Annotation<TurnExecutionOutcome | null>({
         reducer: (_p, n) => n,
         default: () => null,
       }),
@@ -1609,18 +1803,32 @@ export class CreativeDirectorOrchestrator {
 
     const graph = new StateGraph(TurnAnnotation)
       .addNode("loadBoundedContext", async (state: TurnGraphState) => {
-        const [session, message, latestArtifacts, recentMessages] = await Promise.all([
-          this.deps.repos.creationSessions.findById(state.sessionId),
-          this.deps.repos.creationMessages.findById(state.messageId),
-          this.deps.repos.creationArtifacts.listLatestBySession(state.sessionId),
-          this.deps.repos.creationMessages.listBySession(state.sessionId, {
-            limit: 10,
-            order: "desc",
-          }),
-        ]);
+        const [session, message, latestArtifacts, recentMessages, decisions, latestAuthorization] =
+          await Promise.all([
+            this.deps.repos.creationSessions.findById(state.sessionId),
+            this.deps.repos.creationMessages.findById(state.messageId),
+            this.deps.repos.creationArtifacts.listLatestBySession(state.sessionId),
+            this.deps.repos.creationMessages.listBySession(state.sessionId, {
+              limit: 12,
+              order: "desc",
+            }),
+            this.deps.repos.creationDecisions
+              ? this.deps.repos.creationDecisions.listBySession(state.sessionId)
+              : Promise.resolve([]),
+            this.deps.repos.universeAuthorizations
+              ? this.deps.repos.universeAuthorizations.findLatestBySession(state.sessionId)
+              : Promise.resolve(null),
+          ]);
         if (!session || session.userId !== state.userId) {
           throw new UnrecoverableError("Creation session missing or unauthorized.");
         }
+        const orderedMessages = [...recentMessages].reverse();
+        const alreadyProcessed = orderedMessages.some(
+          (m) =>
+            m.role === "assistant" &&
+            m.structuredPayload !== null &&
+            m.structuredPayload["inReplyToMessageId"] === state.messageId,
+        );
         const activeArtifact =
           latestArtifacts.find((a) => a.id === session.activeArtifactId) ??
           latestArtifacts.find((a) => a.status !== "superseded") ??
@@ -1629,232 +1837,125 @@ export class CreativeDirectorOrchestrator {
         return {
           session,
           userText: message?.content ?? "",
+          alreadyProcessed,
           activeArtifact,
           latestArtifacts,
-          recentMessages: [...recentMessages].reverse(),
+          recentMessages: orderedMessages,
+          decisions,
+          latestAuthorization,
         };
       })
-      .addNode("classifyIntent", async (state: TurnGraphState) => {
+      .addNode("understandUserIntent", async (state: TurnGraphState) => {
+        if (state.alreadyProcessed) {
+          return {};
+        }
         const session = state.session;
         if (!session) {
-          throw new UnrecoverableError("Session not loaded before intent classification.");
+          throw new UnrecoverableError("Session not loaded before intent understanding.");
         }
-        const text = state.userText;
-
-        // Deterministic fast-paths for unambiguous commands before LLM classification
-        const goBackTarget = detectGoBackTargetStage(text);
-        if (goBackTarget) {
-          return {
-            intentResult: {
-              intent: "go_back" as const,
-              confidence: 1,
-              goBackTargetStage: goBackTarget,
-              delegatedDimensions: [],
-              summaryForUser: `Returning to ${goBackTarget}.`,
-            },
-          };
-        }
-        if (isExplicitPauseText(text)) {
-          return {
-            intentResult: {
-              intent: "pause" as const,
-              confidence: 1,
-              delegatedDimensions: [],
-              summaryForUser: "Pausing creation session.",
-            },
-          };
-        }
-        if (isExplicitRetryText(text)) {
-          return {
-            intentResult: {
-              intent: "retry" as const,
-              confidence: 1,
-              delegatedDimensions: [],
-              summaryForUser: "Retrying paused generation workflow.",
-            },
-          };
-        }
-        if (text.trimStart().startsWith("[REQUEST_ALTERNATIVES]")) {
-          return {
-            intentResult: {
-              intent: "request_alternatives" as const,
-              confidence: 1,
-              delegatedDimensions: [],
-              summaryForUser: "Generating alternative directions.",
-            },
-          };
-        }
-
-        let classified: z.infer<typeof intentClassifierOutputSchema>;
-        try {
-          classified = await runStructuredPrompt({
-            chatModel: this.deps.chatModel,
-            promptId: "director.intent-classifier.v1",
-            context: {
-              stage: session.stage,
-              mode: session.mode,
-              activeArtifactType: state.activeArtifact?.artifactType ?? null,
-              briefSummary: session.briefSummary,
-              recentMessages: state.recentMessages.slice(-6).map((m) => ({
-                role: m.role,
-                content: m.content.slice(0, 500),
-              })),
-              userMessage: text,
-            },
-            schema: intentClassifierOutputSchema,
-            schemaName: "director_intent_classification",
-            maxTokens: 500,
-            temperature: 0.1,
-          });
-        } catch {
-          classified = {
-            intent: session.stage === "idea_capture" ? "provide_idea" : "ask_question",
-            confidence: 0.5,
-            delegatedDimensions: [],
-            summaryForUser: "Processing message.",
-          };
-        }
-
-        // Guardrail: never let objection/question phrasing accidentally trigger approval
-        if (classified.intent === "approve") {
-          if (hasObjectionOrQuestionMarkers(text) || classified.confidence < 0.8) {
-            classified = {
-              ...classified,
-              intent:
-                text.includes("?") && !hasExplicitChangeMarkers(text)
-                  ? "ask_question"
-                  : "request_change",
-            };
-          }
-        }
-        // Guardrail: explicit /revise endpoint prefixes always indicate a revision request
-        if (
-          classified.intent === "ask_question" &&
-          (text.trimStart().startsWith("[Section:") || text.trimStart().startsWith("[Item:"))
-        ) {
-          classified = { ...classified, intent: "request_change" };
-        }
-        // Guardrail: honor explicit approval phrasing on review stages when clean
-        if (
-          classified.intent !== "approve" &&
-          isExplicitApprovalText(text) &&
-          (session.stage.endsWith("_review") || session.stage.endsWith("_approval"))
-        ) {
-          classified = { ...classified, intent: "approve", confidence: 0.95 };
-        }
-        // Guardrail: honor delegation phrases
-        if (isDelegationPhrase(text)) {
-          classified = {
-            ...classified,
-            intent: "delegate_to_ai",
-          };
-        }
-
+        const classified = await this.classifyTurnIntent({
+          session,
+          activeArtifact: state.activeArtifact,
+          recentMessages: state.recentMessages,
+          decisions: state.decisions,
+          userText: state.userText,
+        });
         return { intentResult: classified };
       })
-      .addNode("executeDirectorTurn", async (state: TurnGraphState) => {
+      .addNode("assessCreativeState", async (state: TurnGraphState) => {
+        if (state.alreadyProcessed) {
+          return {};
+        }
         const session = state.session;
-        const intent = state.intentResult;
-        if (!session || !intent) {
-          throw new UnrecoverableError("Session or intent missing in executeDirectorTurn.");
+        const intentResult = state.intentResult;
+        if (!session || !intentResult) {
+          throw new UnrecoverableError("Context missing before creative state assessment.");
         }
-        const text = state.userText;
-
-        if (intent.intent === "pause") {
-          await this.sessionService.pauseSession(state.userId, session.id);
-          return { doneMessage: "Paused" };
-        }
-
-        if (intent.intent === "retry") {
-          const message = await this.handleRetry(session, state.userId);
-          return { doneMessage: message };
-        }
-
-        if (intent.intent === "go_back") {
-          const targetStage = intent.goBackTargetStage ?? "concept_review";
-          const message = await this.handleGoBack(session, targetStage, state.latestArtifacts);
-          return { doneMessage: message };
-        }
-
-        if (session.stage === "idea_capture") {
-          const message = await this.handleIdeaCaptureTurn(
-            session,
-            state.recentMessages,
-            text,
-            intent.intent,
-          );
-          return { doneMessage: message };
-        }
-
-        if (session.stage === "completed" || session.stage === "story_director") {
-          const message = await this.handleStoryDirectorTurn(
-            session,
-            text,
-            state.recentMessages,
-            state.latestArtifacts,
-          );
-          return { doneMessage: message };
-        }
-
-        if (intent.intent === "approve" && state.activeArtifact) {
-          const message = await this.handleConversationalApproval(
-            session,
-            state.activeArtifact,
-            text,
-          );
-          return { doneMessage: message };
-        }
-
-        if (intent.intent === "ask_question") {
-          const message = await this.handleContextualQuestion(
-            session,
-            state.activeArtifact,
-            state.recentMessages,
-            text,
-          );
-          return { doneMessage: message };
-        }
-
-        if (
-          (intent.intent === "request_change" ||
-            intent.intent === "request_alternatives" ||
-            intent.intent === "delegate_to_ai" ||
-            intent.intent === "provide_idea" ||
-            intent.intent === "answer_question") &&
-          state.activeArtifact
-        ) {
-          const matchedTargetArtifact = intent.targetArtifactType
-            ? state.latestArtifacts.find(
-                (a) => a.artifactType === intent.targetArtifactType && a.status !== "superseded",
-              )
-            : undefined;
-          const targetArtifact = matchedTargetArtifact ?? state.activeArtifact;
-
-          const message = await this.handleArtifactRevisionTurn({
-            session,
-            artifact: targetArtifact,
-            allArtifacts: state.latestArtifacts,
-            recentMessages: state.recentMessages,
-            feedback: text,
-            requestAlternatives: intent.intent === "request_alternatives",
-            targetSection: intent.targetSection,
-            targetEntity: intent.targetEntityNameOrId,
-          });
-          return { doneMessage: message };
-        }
-
-        const fallbackReply = await this.handleContextualQuestion(
+        const { assessment, readinessEvaluation } = await this.assessTurnCreativeState({
           session,
-          state.activeArtifact,
-          state.recentMessages,
-          text,
-        );
-        return { doneMessage: fallbackReply };
+          activeArtifact: state.activeArtifact,
+          latestArtifacts: state.latestArtifacts,
+          recentMessages: state.recentMessages,
+          decisions: state.decisions,
+          intentResult,
+          userText: state.userText,
+        });
+        return {
+          assessment,
+          lastConceptReadiness: readinessEvaluation,
+        };
+      })
+      .addNode("decideCreativeAction", (state: TurnGraphState) => {
+        if (state.alreadyProcessed) {
+          return {};
+        }
+        const session = state.session;
+        const intentResult = state.intentResult;
+        if (!session || !intentResult) {
+          throw new UnrecoverableError("Context missing before creative action decision.");
+        }
+        const actionDecision = this.decideNextDirectorAction({
+          session,
+          activeArtifact: state.activeArtifact,
+          intentResult,
+          assessment: state.assessment,
+          readinessEvaluation: state.lastConceptReadiness,
+          userText: state.userText,
+        });
+        return { actionDecision };
+      })
+      .addNode("executeDirectorAction", async (state: TurnGraphState) => {
+        if (state.alreadyProcessed) {
+          return {};
+        }
+        const session = state.session;
+        const intentResult = state.intentResult;
+        const actionDecision = state.actionDecision;
+        if (!session || !intentResult || !actionDecision) {
+          throw new UnrecoverableError("Decision missing before action execution.");
+        }
+        const executionOutcome = await this.executeActionForTurn({
+          session,
+          userId: state.userId,
+          messageId: state.messageId,
+          userText: state.userText,
+          activeArtifact: state.activeArtifact,
+          latestArtifacts: state.latestArtifacts,
+          recentMessages: state.recentMessages,
+          decisions: state.decisions,
+          intentResult,
+          assessment: state.assessment,
+          readinessEvaluation: state.lastConceptReadiness,
+          actionDecision,
+        });
+        return { executionOutcome };
+      })
+      .addNode("persistAndRespond", async (state: TurnGraphState) => {
+        if (state.alreadyProcessed) {
+          return { doneMessage: "Turn already processed (idempotent replay)." };
+        }
+        const session = state.session;
+        const outcome = state.executionOutcome;
+        if (!session || !outcome) {
+          throw new UnrecoverableError("Execution outcome missing before persistence.");
+        }
+        if (!outcome.alreadyPersistedByService) {
+          await this.persistTurnOutcome({
+            sessionId: session.id,
+            userId: state.userId,
+            messageId: state.messageId,
+            outcome,
+          });
+        }
+        return { doneMessage: outcome.doneMessage };
       })
       .addEdge(START, "loadBoundedContext")
-      .addEdge("loadBoundedContext", "classifyIntent")
-      .addEdge("classifyIntent", "executeDirectorTurn")
-      .addEdge("executeDirectorTurn", END)
+      .addEdge("loadBoundedContext", "understandUserIntent")
+      .addEdge("understandUserIntent", "assessCreativeState")
+      .addEdge("assessCreativeState", "decideCreativeAction")
+      .addEdge("decideCreativeAction", "executeDirectorAction")
+      .addEdge("executeDirectorAction", "persistAndRespond")
+      .addEdge("persistAndRespond", END)
       .compile({ checkpointer: this.deps.checkpointer });
 
     await graph.invoke(
@@ -1862,6 +1963,13 @@ export class CreativeDirectorOrchestrator {
         sessionId: payload.sessionId,
         userId: payload.userId,
         messageId: payload.messageId,
+        alreadyProcessed: false,
+        intentResult: null,
+        assessment: null,
+        lastConceptReadiness: null,
+        actionDecision: null,
+        executionOutcome: null,
+        doneMessage: null,
       },
       {
         configurable: {
@@ -1877,12 +1985,1001 @@ export class CreativeDirectorOrchestrator {
     };
   }
 
-  private async handleIdeaCaptureTurn(
-    session: CreationSessionEntity,
-    recentMessages: CreationMessageEntity[],
-    text: string,
-    intent: UserIntent,
-  ): Promise<string> {
+  private async classifyTurnIntent(params: {
+    session: CreationSessionEntity;
+    activeArtifact: CreationArtifactEntity | null;
+    recentMessages: CreationMessageEntity[];
+    decisions: CreationDecisionEntity[];
+    userText: string;
+  }): Promise<z.infer<typeof intentClassifierOutputSchema>> {
+    const { session, activeArtifact, recentMessages, decisions, userText: text } = params;
+    const localRejected = extractRejectedIdeaPhrases(text);
+
+    const goBackTarget = detectGoBackTargetStage(text);
+    if (goBackTarget) {
+      return {
+        intent: "go_back",
+        confidence: 1,
+        goBackTargetStage: goBackTarget,
+        delegatedDimensions: [],
+        rejectedSignals: localRejected,
+        summaryForUser: `Returning to ${goBackTarget}.`,
+      };
+    }
+    if (isExplicitPauseText(text)) {
+      return {
+        intent: "pause",
+        confidence: 1,
+        delegatedDimensions: [],
+        rejectedSignals: localRejected,
+        summaryForUser: "Pausing creation session.",
+      };
+    }
+    if (isExplicitRetryText(text)) {
+      return {
+        intent: "retry",
+        confidence: 1,
+        delegatedDimensions: [],
+        rejectedSignals: localRejected,
+        summaryForUser: "Retrying paused generation workflow.",
+      };
+    }
+    if (text.trimStart().startsWith("[REQUEST_ALTERNATIVES]")) {
+      return {
+        intent: "request_alternatives",
+        confidence: 1,
+        delegatedDimensions: [],
+        rejectedSignals: localRejected,
+        summaryForUser: "Generating alternative directions.",
+      };
+    }
+    if (
+      session.stage === "universe_creation_confirmation" &&
+      isExplicitUniverseAuthorizationText(text) &&
+      !hasObjectionOrQuestionMarkers(text)
+    ) {
+      return {
+        intent: "authorize_universe_creation",
+        confidence: 0.99,
+        targetArtifactType: "universe_creation_brief",
+        delegatedDimensions: [],
+        explicitUniverseBuildAuthorization: true,
+        rejectedSignals: localRejected,
+        summaryForUser: "Explicitly authorizing universe creation.",
+      };
+    }
+
+    let classified: z.infer<typeof intentClassifierOutputSchema>;
+    try {
+      classified = await runStructuredPrompt({
+        chatModel: this.deps.chatModel,
+        promptId: "director.intent-classifier.v1",
+        context: {
+          stage: session.stage,
+          mode: session.mode,
+          activeArtifactType: activeArtifact?.artifactType ?? null,
+          briefSummary: session.briefSummary,
+          creativeDecisions: summarizeDecisionsForPrompt(decisions),
+          recentMessages: recentMessages.slice(-6).map((m) => ({
+            role: m.role,
+            content: m.content.slice(0, 500),
+          })),
+          userMessage: text,
+        },
+        schema: intentClassifierOutputSchema,
+        schemaName: "director_intent_classification",
+        maxTokens: 500,
+        temperature: 0.1,
+      });
+    } catch {
+      classified = {
+        intent: session.stage === "idea_capture" ? "provide_idea" : "ask_question",
+        confidence: 0.5,
+        delegatedDimensions: [],
+        rejectedSignals: localRejected,
+        summaryForUser: "Processing message.",
+      };
+    }
+
+    classified = {
+      ...classified,
+      rejectedSignals: Array.from(new Set([...classified.rejectedSignals, ...localRejected])),
+    };
+
+    if (
+      classified.intent === "approve" ||
+      classified.intent === "authorize_universe_creation"
+    ) {
+      if (hasObjectionOrQuestionMarkers(text) || classified.confidence < 0.8) {
+        classified = {
+          ...classified,
+          intent:
+            text.includes("?") && !hasExplicitChangeMarkers(text)
+              ? "ask_question"
+              : "request_change",
+          explicitUniverseBuildAuthorization: false,
+        };
+      }
+    }
+
+    if (
+      classified.intent === "ask_question" &&
+      (text.trimStart().startsWith("[Section:") || text.trimStart().startsWith("[Item:"))
+    ) {
+      classified = { ...classified, intent: "request_change" };
+    }
+
+    if (session.stage === "universe_creation_confirmation") {
+      const explicitAuth = isExplicitUniverseAuthorizationText(text);
+      if (
+        (classified.intent === "authorize_universe_creation" || classified.intent === "approve") &&
+        (!explicitAuth || isNonAuthorizingAffirmationOrDelegationText(text))
+      ) {
+        classified = {
+          ...classified,
+          intent: isDelegationPhrase(text) ? "delegate_to_ai" : "give_feedback",
+          explicitUniverseBuildAuthorization: false,
+        };
+      } else if (explicitAuth && !hasObjectionOrQuestionMarkers(text)) {
+        classified = {
+          ...classified,
+          intent: "authorize_universe_creation",
+          explicitUniverseBuildAuthorization: true,
+          confidence: Math.max(classified.confidence, 0.95),
+        };
+      } else if (isDelegationPhrase(text)) {
+        classified = {
+          ...classified,
+          intent: "delegate_to_ai",
+          explicitUniverseBuildAuthorization: false,
+        };
+      }
+      return classified;
+    }
+
+    if (
+      classified.intent !== "approve" &&
+      isExplicitApprovalText(text) &&
+      !isDelegationPhrase(text) &&
+      (session.stage.endsWith("_review") || session.stage.endsWith("_approval"))
+    ) {
+      classified = { ...classified, intent: "approve", confidence: 0.95 };
+    }
+
+    if (isDelegationPhrase(text)) {
+      classified = {
+        ...classified,
+        intent: "delegate_to_ai",
+      };
+    }
+
+    return classified;
+  }
+
+  private async assessTurnCreativeState(params: {
+    session: CreationSessionEntity;
+    activeArtifact: CreationArtifactEntity | null;
+    latestArtifacts: CreationArtifactEntity[];
+    recentMessages: CreationMessageEntity[];
+    decisions: CreationDecisionEntity[];
+    intentResult: z.infer<typeof intentClassifierOutputSchema>;
+    userText: string;
+  }): Promise<{
+    assessment: CreativeStateAssessment;
+    readinessEvaluation: ConceptReadinessEvaluation | null;
+  }> {
+    const { session, activeArtifact, latestArtifacts, recentMessages, decisions, intentResult, userText } =
+      params;
+
+    const conceptArtifact =
+      (activeArtifact?.artifactType === "story_concept" ? activeArtifact : null) ??
+      latestArtifacts.find((a) => a.artifactType === "story_concept" && a.status !== "superseded") ??
+      null;
+
+    let readinessEvaluation: ConceptReadinessEvaluation | null = null;
+    if (conceptArtifact) {
+      const parsedConcept = storyConceptArtifactSchema.safeParse(conceptArtifact.content);
+      if (parsedConcept.success) {
+        const detReadiness = evaluateConceptReadiness({
+          concept: parsedConcept.data,
+          brief: session.briefSummary,
+          decisions,
+          conceptRevision: conceptArtifact.revision,
+        });
+        readinessEvaluation = detReadiness;
+
+        if (
+          session.stage === "concept_review" &&
+          (intentResult.intent === "approve" ||
+            /\b(ready|readiness|critique|review|weak|contradiction)\b/i.test(userText))
+        ) {
+          try {
+            const llmReadiness = await runStructuredPrompt({
+              chatModel: this.deps.chatModel,
+              promptId: "director.concept-readiness.v1",
+              context: {
+                concept: parsedConcept.data,
+                brief: session.briefSummary,
+                decisions: summarizeDecisionsForPrompt(decisions),
+                deterministicReadiness: detReadiness,
+                userMessage: userText,
+              },
+              schema: conceptReadinessLlmSchema,
+              schemaName: "concept_readiness_evaluation",
+              maxTokens: 700,
+              temperature: 0.2,
+            });
+            readinessEvaluation = mergeConceptReadinessEvaluations(detReadiness, llmReadiness);
+          } catch {
+            readinessEvaluation = detReadiness;
+          }
+        }
+      }
+    }
+
+    const detectedRejections = Array.from(
+      new Set([...intentResult.rejectedSignals, ...extractRejectedIdeaPhrases(userText)]),
+    ).map((phrase) => ({
+      topic: `avoid_${toDecisionSlug(phrase)}`,
+      rejectedValue: phrase,
+      rationale: "Detected explicit user exclusion/rejection signal",
+    }));
+
+    const unresolvedClarifications = decisions
+      .filter((d) => d.status === "needs_clarification")
+      .map((d) => `${d.topic}: ${d.value}`);
+
+    let recommendedAction: DirectorAction = "handle_question";
+    if (session.stage === "idea_capture") {
+      recommendedAction =
+        intentResult.intent === "delegate_to_ai" || !shouldCountAsSparselySpecified(session.briefSummary, userText)
+          ? "develop_concept"
+          : "ask_question";
+    } else if (session.stage === "universe_creation_confirmation") {
+      recommendedAction =
+        intentResult.intent === "authorize_universe_creation" &&
+        isExplicitUniverseAuthorizationText(userText)
+          ? "start_universe_generation"
+          : intentResult.intent === "request_change" ||
+              intentResult.intent === "give_feedback" ||
+              intentResult.intent === "revise_concept" ||
+              intentResult.intent === "provide_idea"
+            ? "revise_universe_brief"
+            : intentResult.intent === "ask_question" || intentResult.intent === "request_explanation"
+              ? "handle_question"
+              : "request_universe_confirmation";
+    } else if (session.stage === "concept_review" || session.stage === "concept_approval") {
+      recommendedAction =
+        intentResult.intent === "approve"
+          ? readinessEvaluation && !readinessEvaluation.isReady
+            ? "present_concept_review"
+            : "prepare_universe_brief"
+          : intentResult.intent === "request_alternatives" ||
+              intentResult.intent === "explore_alternatives"
+            ? "explore_alternatives"
+            : intentResult.intent === "ask_question" ||
+                intentResult.intent === "request_explanation"
+              ? "handle_question"
+              : "revise_concept";
+    } else if (session.stage === "completed" || session.stage === "story_director") {
+      recommendedAction = "direct_story";
+    } else if (intentResult.intent === "approve") {
+      recommendedAction = "approve_stage_artifact";
+    } else if (
+      intentResult.intent === "request_alternatives" ||
+      intentResult.intent === "explore_alternatives"
+    ) {
+      recommendedAction = "explore_alternatives";
+    } else if (
+      intentResult.intent === "request_change" ||
+      intentResult.intent === "give_feedback" ||
+      intentResult.intent === "revise_concept" ||
+      intentResult.intent === "delegate_to_ai" ||
+      intentResult.intent === "provide_idea" ||
+      intentResult.intent === "answer_question"
+    ) {
+      recommendedAction = "revise_active_artifact";
+    }
+
+    const baseAssessment: CreativeStateAssessment = creativeStateAssessmentSchema.parse({
+      userGoal: intentResult.summaryForUser || userText.slice(0, 300),
+      ...(intentResult.targetSection ? { feedbackTargetTopic: intentResult.targetSection } : {}),
+      dependentSections: [],
+      clarificationRequired: unresolvedClarifications.length > 0,
+      stageAdvancementAllowed:
+        session.stage === "universe_creation_confirmation"
+          ? intentResult.intent === "authorize_universe_creation" &&
+            isExplicitUniverseAuthorizationText(userText)
+          : session.stage === "concept_review"
+            ? intentResult.intent === "approve" && (readinessEvaluation?.isReady ?? true)
+            : intentResult.intent === "approve",
+      missingInformation: unresolvedClarifications,
+      rejectedDirectionsDetected: detectedRejections,
+      establishedDecisionsDetected: [],
+      recommendedAction,
+      reasoning: readinessEvaluation
+        ? `Concept readiness: ${readinessEvaluation.isReady ? "ready" : "blocked"} (${readinessEvaluation.blockingIssues.length} blockers).`
+        : `Stage '${session.stage}' evaluated with intent '${intentResult.intent}'.`,
+    });
+
+    try {
+      const llmAssessed = await runStructuredPrompt({
+        chatModel: this.deps.chatModel,
+        promptId: "director.creative-state-assessor.v1",
+        context: {
+          stage: session.stage,
+          intent: intentResult,
+          briefSummary: session.briefSummary,
+          decisions: summarizeDecisionsForPrompt(decisions),
+          activeArtifact: activeArtifact
+            ? {
+                type: activeArtifact.artifactType,
+                revision: activeArtifact.revision,
+                title: activeArtifact.title,
+                content: activeArtifact.content,
+              }
+            : null,
+          readinessEvaluation,
+          recentMessages: recentMessages.slice(-4).map((m) => ({
+            role: m.role,
+            content: m.content.slice(0, 350),
+          })),
+          userMessage: userText,
+        },
+        schema: creativeStateAssessorLlmSchema,
+        schemaName: "creative_state_assessment",
+        maxTokens: 700,
+        temperature: 0.2,
+      });
+
+      const merged = creativeStateAssessmentSchema.parse({
+        ...baseAssessment,
+        ...llmAssessed,
+        rejectedDirectionsDetected: [
+          ...baseAssessment.rejectedDirectionsDetected,
+          ...(llmAssessed.rejectedDirectionsDetected ?? []),
+        ],
+        stageAdvancementAllowed: baseAssessment.stageAdvancementAllowed,
+        recommendedAction:
+          session.stage === "universe_creation_confirmation" &&
+          llmAssessed.recommendedAction === "start_universe_generation" &&
+          !isExplicitUniverseAuthorizationText(userText)
+            ? "request_universe_confirmation"
+            : llmAssessed.recommendedAction,
+      });
+      return { assessment: merged, readinessEvaluation };
+    } catch {
+      return { assessment: baseAssessment, readinessEvaluation };
+    }
+  }
+
+  private decideNextDirectorAction(params: {
+    session: CreationSessionEntity;
+    activeArtifact: CreationArtifactEntity | null;
+    intentResult: z.infer<typeof intentClassifierOutputSchema>;
+    assessment: CreativeStateAssessment | null;
+    readinessEvaluation: ConceptReadinessEvaluation | null;
+    userText: string;
+  }): TurnActionDecision {
+    const { session, activeArtifact, intentResult, assessment, readinessEvaluation, userText } = params;
+    const intent = intentResult.intent;
+
+    if (intent === "pause") {
+      return { action: "pause", reason: "Explicit user pause command." };
+    }
+    if (intent === "retry") {
+      return { action: "retry", reason: "Explicit user retry command." };
+    }
+    if (intent === "go_back") {
+      return {
+        action: "go_back",
+        reason: "User requested returning to a prior stage.",
+        goBackTargetStage: intentResult.goBackTargetStage ?? "concept_review",
+      };
+    }
+
+    if (session.stage === "idea_capture") {
+      return {
+        action:
+          assessment?.recommendedAction === "ask_question" ? "ask_question" : "develop_concept",
+        reason: "Idea discovery & progressive concept synthesis.",
+      };
+    }
+
+    if (session.stage === "completed" || session.stage === "story_director") {
+      return {
+        action: "direct_story",
+        reason: "Session in Story Director / completed stage.",
+      };
+    }
+
+    if (session.stage === "universe_creation_confirmation") {
+      if (
+        intent === "authorize_universe_creation" &&
+        isExplicitUniverseAuthorizationText(userText) &&
+        !hasObjectionOrQuestionMarkers(userText)
+      ) {
+        return {
+          action: "start_universe_generation",
+          reason: "Explicit user authorization confirmed for universe creation.",
+          targetArtifactType: "universe_creation_brief",
+        };
+      }
+      if (
+        isNonAuthorizingAffirmationOrDelegationText(userText) &&
+        !hasExplicitChangeMarkers(userText) &&
+        !userText.includes("?")
+      ) {
+        return {
+          action: "request_universe_confirmation",
+          reason: "Non-authorizing affirmation or delegation requires explicit build confirmation.",
+          targetArtifactType: "universe_creation_brief",
+        };
+      }
+      if (
+        intent === "request_change" ||
+        intent === "give_feedback" ||
+        intent === "revise_concept" ||
+        intent === "request_alternatives" ||
+        intent === "explore_alternatives" ||
+        intent === "provide_idea" ||
+        intent === "answer_question"
+      ) {
+        return {
+          action: "revise_universe_brief",
+          reason: "Refining Universe Creation Brief assumptions before authorization.",
+          targetArtifactType: "universe_creation_brief",
+          ...(intentResult.targetSection ? { targetSection: intentResult.targetSection } : {}),
+        };
+      }
+      if (intent === "ask_question" || intent === "request_explanation") {
+        return {
+          action: "handle_question",
+          reason: "Answering creator question about the Universe Creation Brief.",
+          targetArtifactType: "universe_creation_brief",
+        };
+      }
+      return {
+        action: "request_universe_confirmation",
+        reason: "Ambiguous affirmation or delegation requires explicit universe build authorization.",
+        targetArtifactType: "universe_creation_brief",
+      };
+    }
+
+    if (session.stage === "concept_review" || session.stage === "concept_approval") {
+      if (intent === "approve" && activeArtifact) {
+        if (readinessEvaluation && !readinessEvaluation.isReady) {
+          return {
+            action: "present_concept_review",
+            reason: "Blocking concept readiness issues must be resolved before approving.",
+            targetArtifactType: "story_concept",
+          };
+        }
+        return {
+          action: "prepare_universe_brief",
+          reason: "Concept approved and ready; preparing Universe Creation Brief for confirmation.",
+          targetArtifactType: "story_concept",
+        };
+      }
+      if (intent === "request_alternatives" || intent === "explore_alternatives") {
+        return {
+          action: "explore_alternatives",
+          reason: "Exploring alternative creative directions for Story Concept.",
+          targetArtifactType: "story_concept",
+          ...(intentResult.targetSection ? { targetSection: intentResult.targetSection } : {}),
+        };
+      }
+      if (intent === "ask_question" || intent === "request_explanation") {
+        return {
+          action: "handle_question",
+          reason: "Answering question about the Story Concept.",
+          targetArtifactType: "story_concept",
+        };
+      }
+      if (activeArtifact) {
+        return {
+          action: "revise_concept",
+          reason: "Applying creator feedback to Story Concept and dependent sections.",
+          targetArtifactType: "story_concept",
+          ...(intentResult.targetSection ? { targetSection: intentResult.targetSection } : {}),
+          ...(intentResult.targetEntityNameOrId
+            ? { targetEntity: intentResult.targetEntityNameOrId }
+            : {}),
+        };
+      }
+    }
+
+    if (intent === "approve" && activeArtifact) {
+      return {
+        action: "approve_stage_artifact",
+        reason: `Approving active artifact in stage '${session.stage}'.`,
+        targetArtifactType: activeArtifact.artifactType,
+      };
+    }
+    if (intent === "ask_question" || intent === "request_explanation") {
+      return {
+        action: "handle_question",
+        reason: "Answering creator question about active stage artifact.",
+      };
+    }
+    if (activeArtifact) {
+      return {
+        action:
+          intent === "request_alternatives" || intent === "explore_alternatives"
+            ? "explore_alternatives"
+            : "revise_active_artifact",
+        reason: "Applying targeted feedback to stage artifact.",
+        targetArtifactType: intentResult.targetArtifactType ?? activeArtifact.artifactType,
+        ...(intentResult.targetSection ? { targetSection: intentResult.targetSection } : {}),
+        ...(intentResult.targetEntityNameOrId
+          ? { targetEntity: intentResult.targetEntityNameOrId }
+          : {}),
+      };
+    }
+
+    return {
+      action: "handle_question",
+      reason: "Fallback contextual conversation reply.",
+    };
+  }
+
+  private async executeActionForTurn(params: {
+    session: CreationSessionEntity;
+    userId: string;
+    messageId: string;
+    userText: string;
+    activeArtifact: CreationArtifactEntity | null;
+    latestArtifacts: CreationArtifactEntity[];
+    recentMessages: CreationMessageEntity[];
+    decisions: CreationDecisionEntity[];
+    intentResult: z.infer<typeof intentClassifierOutputSchema>;
+    assessment: CreativeStateAssessment | null;
+    readinessEvaluation: ConceptReadinessEvaluation | null;
+    actionDecision: TurnActionDecision;
+  }): Promise<TurnExecutionOutcome> {
+    const {
+      session,
+      userId,
+      messageId,
+      userText,
+      activeArtifact,
+      latestArtifacts,
+      recentMessages,
+      decisions,
+      intentResult,
+      assessment,
+      readinessEvaluation,
+      actionDecision,
+    } = params;
+
+    switch (actionDecision.action) {
+      case "pause": {
+        await this.sessionService.pauseSession(userId, session.id);
+        return {
+          doneMessage: "Paused",
+          messageType: "status",
+          alreadyPersistedByService: true,
+          decisionUpdates: [],
+          createdArtifacts: [],
+          analyticsEvents: [],
+        };
+      }
+      case "retry": {
+        const message = await this.handleRetry(session, userId, messageId);
+        return {
+          doneMessage: message,
+          messageType: "status",
+          alreadyPersistedByService: true,
+          decisionUpdates: [],
+          createdArtifacts: [],
+          analyticsEvents: [],
+        };
+      }
+      case "go_back": {
+        const targetStage = actionDecision.goBackTargetStage ?? "concept_review";
+        const message = await this.handleGoBack(session, targetStage, latestArtifacts, messageId);
+        return {
+          doneMessage: message,
+          messageType: "review_prompt",
+          alreadyPersistedByService: true,
+          decisionUpdates: [],
+          createdArtifacts: [],
+          analyticsEvents: [],
+        };
+      }
+      case "ask_question":
+      case "develop_concept": {
+        return this.handleIdeaCaptureTurn({
+          session,
+          recentMessages,
+          decisions,
+          assessment,
+          text: userText,
+          intent: intentResult.intent,
+        });
+      }
+      case "direct_story": {
+        const message = await this.handleStoryDirectorTurn(
+          session,
+          userText,
+          recentMessages,
+          latestArtifacts,
+          messageId,
+        );
+        return {
+          doneMessage: message,
+          messageType: "text",
+          alreadyPersistedByService: true,
+          decisionUpdates: [],
+          createdArtifacts: [],
+          analyticsEvents: [],
+        };
+      }
+      case "present_concept_review": {
+        const blockers = readinessEvaluation?.blockingIssues ?? [];
+        const blockerText =
+          blockers.length > 0
+            ? [
+                "Before I lock in this Story Concept and prepare the Universe Creation Brief, there are a few things we should resolve:",
+                ...blockers.map(
+                  (b, idx) =>
+                    `${idx + 1}. **${b.topic.replace(/_/g, " ")}**: ${b.reason}${
+                      b.questionOrRecommendation ? ` — ${b.questionOrRecommendation}` : ""
+                    }`,
+                ),
+                "",
+                "Share your preference (or say **\"you decide\"** if you'd like me to resolve them cleanly).",
+              ].join("\n")
+            : "Your Story Concept is ready in the preview panel. Let me know if you'd like adjustments or approve when ready.";
+        return {
+          doneMessage: blockerText,
+          messageType: "review_prompt",
+          structuredPayload: {
+            stage: session.stage,
+            ...(activeArtifact ? { artifactId: activeArtifact.id, artifactType: activeArtifact.artifactType } : {}),
+            ...(readinessEvaluation ? { readinessEvaluation } : {}),
+          },
+          alreadyPersistedByService: false,
+          ...(readinessEvaluation
+            ? {
+                nextCreativeState: sessionCreativeStateSchema.parse({
+                  ...(session.creativeState ?? {}),
+                  lastReadinessEvaluation: readinessEvaluation,
+                  lastAssessmentSummary: assessment?.reasoning ?? null,
+                }),
+              }
+            : {}),
+          decisionUpdates: [],
+          createdArtifacts: [],
+          analyticsEvents: readinessEvaluation
+            ? [
+                {
+                  eventName: "concept_readiness_evaluated",
+                  stage: session.stage,
+                  artifactType: "story_concept",
+                  metadata: {
+                    isReady: readinessEvaluation.isReady,
+                    blockerCount: readinessEvaluation.blockingIssues.length,
+                  },
+                },
+              ]
+            : [],
+        };
+      }
+      case "prepare_universe_brief": {
+        const conceptArtifact =
+          (activeArtifact?.artifactType === "story_concept" ? activeArtifact : null) ??
+          latestArtifacts.find((a) => a.artifactType === "story_concept" && a.status !== "superseded") ??
+          null;
+        if (!conceptArtifact) {
+          return {
+            doneMessage: "Story Concept artifact is missing.",
+            messageType: "error",
+            alreadyPersistedByService: false,
+            decisionUpdates: [],
+            createdArtifacts: [],
+            analyticsEvents: [],
+          };
+        }
+        try {
+          const prepared = await this.workflowObserver.prepareConceptBriefForConfirmation({
+            sessionId: session.id,
+            userId,
+            conceptArtifact,
+            comment: userText,
+            inReplyToMessageId: messageId,
+          });
+          return {
+            doneMessage: prepared.message.content,
+            messageType: "review_prompt",
+            alreadyPersistedByService: true,
+            decisionUpdates: [],
+            createdArtifacts: [],
+            analyticsEvents: [],
+          };
+        } catch (err) {
+          const errMsg =
+            err instanceof Error ? err.message : "Could not approve Story Concept right now.";
+          return {
+            doneMessage: errMsg,
+            messageType: "error",
+            alreadyPersistedByService: false,
+            decisionUpdates: [],
+            createdArtifacts: [],
+            analyticsEvents: [],
+          };
+        }
+      }
+      case "request_universe_confirmation": {
+        const briefArt =
+          (activeArtifact?.artifactType === "universe_creation_brief" ? activeArtifact : null) ??
+          latestArtifacts.find(
+            (a) => a.artifactType === "universe_creation_brief" && a.status !== "superseded",
+          ) ??
+          null;
+        const parsedBrief = briefArt
+          ? universeCreationBriefArtifactSchema.safeParse(briefArt.content)
+          : null;
+        const title = parsedBrief?.success ? parsedBrief.data.workingUniverseTitle : session.title;
+        const promptReply = [
+          `Your Story Concept for **${title}** is approved, and the Universe Creation Brief is ready for review — I haven't started generating the Universe yet.`,
+          ...(parsedBrief?.success
+            ? [
+                `Summary: ${parsedBrief.data.narrativeFoundation}`,
+                `Let me know if you want to adjust any part of the brief first.`,
+              ]
+            : []),
+          "",
+          "Are you ready for me to build this universe? (Click **Build this universe** or say **\"Yes, build this universe.\"**)",
+        ].join("\n");
+        return {
+          doneMessage: promptReply,
+          messageType: "review_prompt",
+          structuredPayload: {
+            stage: "universe_creation_confirmation",
+            awaitingExplicitUniverseAuthorization: true,
+            ...(briefArt
+              ? { artifactId: briefArt.id, artifactType: "universe_creation_brief", revision: briefArt.revision }
+              : {}),
+          },
+          alreadyPersistedByService: false,
+          decisionUpdates: [],
+          createdArtifacts: [],
+          analyticsEvents: [],
+        };
+      }
+      case "start_universe_generation": {
+        const conceptArt = latestArtifacts.find((a) => a.artifactType === "story_concept") ?? null;
+        const briefArt =
+          (activeArtifact?.artifactType === "universe_creation_brief" ? activeArtifact : null) ??
+          latestArtifacts.find(
+            (a) => a.artifactType === "universe_creation_brief" && a.status !== "superseded",
+          ) ??
+          null;
+        if (!conceptArt || !briefArt || !isExplicitUniverseAuthorizationText(userText)) {
+          return {
+            doneMessage:
+              "Before building the universe, please confirm the Universe Creation Brief explicitly by clicking **Build this universe** or saying \"Yes, build this universe.\"",
+            messageType: "review_prompt",
+            alreadyPersistedByService: false,
+            decisionUpdates: [],
+            createdArtifacts: [],
+            analyticsEvents: [],
+          };
+        }
+        try {
+          await this.workflowObserver.dispatchAuthorizedUniverseWorkflow({
+            sessionId: session.id,
+            userId,
+            expectedConceptRevision: conceptArt.revision,
+            expectedBriefRevision: briefArt.revision,
+            authorizationMethod: "natural_language",
+            authorizationText: userText,
+            idempotencyKey: `creation:${session.id}:nl:${messageId}`,
+            inReplyToMessageId: messageId,
+          });
+          return {
+            doneMessage: "Universe creation authorized and queued.",
+            messageType: "status",
+            alreadyPersistedByService: true,
+            decisionUpdates: [],
+            createdArtifacts: [],
+            analyticsEvents: [],
+          };
+        } catch (err) {
+          const errMsg =
+            err instanceof Error
+              ? err.message
+              : "Could not authorize universe creation right now.";
+          return {
+            doneMessage: errMsg,
+            messageType: "error",
+            alreadyPersistedByService: false,
+            decisionUpdates: [],
+            createdArtifacts: [],
+            analyticsEvents: [],
+          };
+        }
+      }
+      case "approve_stage_artifact": {
+        if (!activeArtifact) {
+          return {
+            doneMessage: "There is no active artifact to approve at this stage.",
+            messageType: "text",
+            alreadyPersistedByService: false,
+            decisionUpdates: [],
+            createdArtifacts: [],
+            analyticsEvents: [],
+          };
+        }
+        const message = await this.handleConversationalApproval(
+          session,
+          activeArtifact,
+          userText,
+          messageId,
+        );
+        return {
+          doneMessage: message,
+          messageType: "status",
+          alreadyPersistedByService: true,
+          decisionUpdates: [],
+          createdArtifacts: [],
+          analyticsEvents: [],
+        };
+      }
+      case "revise_concept":
+      case "explore_alternatives":
+      case "revise_universe_brief":
+      case "revise_active_artifact": {
+        const matchedTargetArtifact = actionDecision.targetArtifactType
+          ? latestArtifacts.find(
+              (a) => a.artifactType === actionDecision.targetArtifactType && a.status !== "superseded",
+            )
+          : undefined;
+        const targetArtifact = matchedTargetArtifact ?? activeArtifact;
+        if (!targetArtifact) {
+          const message = await this.handleContextualQuestion(
+            session,
+            null,
+            recentMessages,
+            userText,
+            messageId,
+          );
+          return {
+            doneMessage: message,
+            messageType: "text",
+            alreadyPersistedByService: true,
+            decisionUpdates: [],
+            createdArtifacts: [],
+            analyticsEvents: [],
+          };
+        }
+        return this.handleArtifactRevisionTurn({
+          session,
+          artifact: targetArtifact,
+          allArtifacts: latestArtifacts,
+          recentMessages,
+          decisions,
+          feedback: userText,
+          requestAlternatives: actionDecision.action === "explore_alternatives",
+          ...(actionDecision.targetSection !== undefined
+            ? { targetSection: actionDecision.targetSection }
+            : {}),
+          ...(actionDecision.targetEntity !== undefined
+            ? { targetEntity: actionDecision.targetEntity }
+            : {}),
+        });
+      }
+      case "handle_question":
+      default: {
+        const message = await this.handleContextualQuestion(
+          session,
+          activeArtifact,
+          recentMessages,
+          userText,
+          messageId,
+        );
+        return {
+          doneMessage: message,
+          messageType: "text",
+          alreadyPersistedByService: true,
+          decisionUpdates: [],
+          createdArtifacts: [],
+          analyticsEvents: [],
+        };
+      }
+    }
+  }
+
+  private async persistTurnOutcome(params: {
+    sessionId: string;
+    userId: string;
+    messageId: string;
+    outcome: TurnExecutionOutcome;
+  }): Promise<void> {
+    const { sessionId, userId, messageId, outcome } = params;
+    await this.deps.uow.runInTransaction(async (tx) => {
+      const freshSession = await tx.creationSessions.findById(sessionId);
+      if (!freshSession) return;
+
+      if (outcome.decisionUpdates.length > 0 && tx.creationDecisions) {
+        await tx.creationDecisions.upsertMany(sessionId, outcome.decisionUpdates);
+      }
+
+      let latestArtifact: CreationArtifactEntity | null = null;
+      for (const artSpec of outcome.createdArtifacts) {
+        const created = await tx.creationArtifacts.createRevision({
+          sessionId: freshSession.id,
+          artifactType: artSpec.artifactType,
+          status: artSpec.status,
+          source: "ai",
+          title: artSpec.title,
+          content: artSpec.content,
+          changeSummary: artSpec.changeSummary,
+        });
+        await tx.creationArtifacts.markPreviousSuperseded(
+          freshSession.id,
+          artSpec.artifactType,
+          created.id,
+        );
+        latestArtifact = created;
+      }
+
+      const sessionPatch: Partial<CreationSessionEntity> = {};
+      if (outcome.nextTitle !== undefined) sessionPatch.title = outcome.nextTitle;
+      if (outcome.nextStage !== undefined) sessionPatch.stage = outcome.nextStage;
+      if (outcome.nextBrief !== undefined) sessionPatch.briefSummary = outcome.nextBrief;
+      if (outcome.nextCreativeState !== undefined) {
+        sessionPatch.creativeState = outcome.nextCreativeState;
+      }
+      if (latestArtifact) sessionPatch.activeArtifactId = latestArtifact.id;
+
+      if (Object.keys(sessionPatch).length > 0) {
+        await tx.creationSessions.update(freshSession.id, sessionPatch, freshSession.version);
+      }
+
+      const basePayload: Record<string, unknown> = {
+        ...(outcome.structuredPayload ?? {}),
+        inReplyToMessageId: messageId,
+      };
+      if (latestArtifact && basePayload["artifactId"] === undefined) {
+        basePayload["artifactId"] = latestArtifact.id;
+        basePayload["artifactType"] = latestArtifact.artifactType;
+        basePayload["revision"] = latestArtifact.revision;
+      }
+
+      await tx.creationMessages.create({
+        sessionId: freshSession.id,
+        role: "assistant",
+        messageType: outcome.messageType,
+        content: outcome.doneMessage,
+        structuredPayload: basePayload,
+      });
+
+      for (const evt of outcome.analyticsEvents) {
+        await tx.creationAnalytics.record({
+          sessionId: freshSession.id,
+          userId,
+          eventName: evt.eventName,
+          stage: evt.stage,
+          ...(evt.artifactType ? { artifactType: evt.artifactType } : {}),
+          ...(evt.metadata ? { metadata: evt.metadata } : {}),
+        });
+      }
+    });
+  }
+
+  private async handleIdeaCaptureTurn(params: {
+    session: CreationSessionEntity;
+    recentMessages: CreationMessageEntity[];
+    decisions: CreationDecisionEntity[];
+    assessment: CreativeStateAssessment | null;
+    text: string;
+    intent: UserIntent;
+  }): Promise<TurnExecutionOutcome> {
+    const { session, recentMessages, decisions, assessment, text, intent } = params;
+    const explicitRejections = extractRejectedIdeaPhrases(text);
+
     let extracted: z.infer<typeof ideaExtractorOutputSchema> = {
       subgenres: [],
       themes: [],
@@ -1891,6 +2988,8 @@ export class CreativeDirectorOrchestrator {
         ? ["genre", "tone", "protagonist", "setting"]
         : [],
       openQuestions: [],
+      rejectedIdeas: explicitRejections,
+      decisionUpdates: [],
     };
 
     try {
@@ -1899,6 +2998,7 @@ export class CreativeDirectorOrchestrator {
         promptId: "director.idea-extractor.v1",
         context: {
           currentBrief: session.briefSummary,
+          creativeDecisions: summarizeDecisionsForPrompt(decisions),
           recentMessages: recentMessages.slice(-6).map((m) => ({
             role: m.role,
             content: m.content,
@@ -1907,28 +3007,104 @@ export class CreativeDirectorOrchestrator {
         },
         schema: ideaExtractorOutputSchema,
         schemaName: "director_idea_extraction",
-        maxTokens: 900,
+        maxTokens: 1000,
         temperature: 0.2,
       });
     } catch {
       // Keep safe extraction fallback
     }
 
+    const decisionUpdates: CreativeDecisionUpdate[] = [...extracted.decisionUpdates];
+    const rejectionPhrases = Array.from(
+      new Set([
+        ...explicitRejections,
+        ...extracted.rejectedIdeas,
+        ...(assessment?.rejectedDirectionsDetected ?? []).map((r) => r.rejectedValue),
+      ]),
+    );
+    for (const phrase of rejectionPhrases) {
+      decisionUpdates.push({
+        topic: `avoid_${toDecisionSlug(phrase)}`,
+        value: phrase,
+        status: "user_rejected",
+        origin: "user",
+        relatedSections: ["contentBoundaries", "premise", "settingHook", "centralConflict"],
+        rationale: "Rejected by creator during idea discovery",
+      });
+    }
+
+    const recordUserChoice = (
+      topic: string,
+      value: string | undefined,
+      relatedSections: string[],
+    ) => {
+      if (!value || !value.trim()) return;
+      if (
+        rejectionPhrases.some((r) => value.toLowerCase().includes(r.toLowerCase())) ||
+        decisions.some(
+          (d) =>
+            d.status === "user_rejected" && value.toLowerCase().includes(d.value.toLowerCase()),
+        )
+      ) {
+        return;
+      }
+      decisionUpdates.push({
+        topic,
+        value: value.trim().slice(0, 1800),
+        status: "user_established",
+        origin: "user",
+        relatedSections,
+        rationale: "Established in creator idea input",
+      });
+    };
+
+    recordUserChoice("working_title", extracted.workingTitle ?? extracted.titleHint, ["title"]);
+    recordUserChoice("premise", extracted.premise, ["premise", "logline"]);
+    recordUserChoice("genre", extracted.genre, ["genre", "subgenres"]);
+    recordUserChoice("tone", extracted.tone, ["tone"]);
+    recordUserChoice("narrative_hook", extracted.narrativeHook, ["logline", "episode1Hook"]);
+    recordUserChoice("setting", extracted.settingSummary, ["settingHook"]);
+    recordUserChoice("protagonist", extracted.protagonistConcept, ["protagonistHook", "episode1Hook"]);
+    recordUserChoice("central_conflict", extracted.centralConflict, ["centralConflict", "stakes"]);
+    recordUserChoice("central_mystery", extracted.centralMystery, ["centralMystery", "centralConflict"]);
+    recordUserChoice("stakes", extracted.stakes, ["stakes", "centralConflict"]);
+
+    const updatedBoundaries =
+      rejectionPhrases.length > 0
+        ? {
+            ageRating: session.briefSummary.contentBoundaries.ageRating,
+            exclusions: Array.from(
+              new Set([...session.briefSummary.contentBoundaries.exclusions, ...rejectionPhrases]),
+            ),
+          }
+        : undefined;
+
     const updatedBrief = mergeCreativeBrief(session.briefSummary, {
-      titleHint: extracted.titleHint,
+      ...(extracted.workingTitle ? { workingTitle: extracted.workingTitle } : {}),
+      ...(extracted.titleHint ? { titleHint: extracted.titleHint } : {}),
       premise: extracted.premise || session.briefSummary.premise || text,
-      genre: extracted.genre,
+      ...(extracted.genre ? { genre: extracted.genre } : {}),
       subgenres: extracted.subgenres,
-      tone: extracted.tone,
-      targetAudience: extracted.targetAudience,
-      settingSummary: extracted.settingSummary,
-      protagonistConcept: extracted.protagonistConcept,
-      antagonistConcept: extracted.antagonistConcept,
-      centralConflict: extracted.centralConflict,
+      ...(extracted.tone ? { tone: extracted.tone } : {}),
+      ...(extracted.narrativeHook ? { narrativeHook: extracted.narrativeHook } : {}),
+      ...(extracted.targetAudience ? { targetAudience: extracted.targetAudience } : {}),
+      ...(updatedBoundaries ? { contentBoundaries: updatedBoundaries } : {}),
+      ...(extracted.settingSummary ? { settingSummary: extracted.settingSummary } : {}),
+      ...(extracted.protagonistConcept
+        ? { protagonistConcept: extracted.protagonistConcept }
+        : {}),
+      ...(extracted.antagonistConcept ? { antagonistConcept: extracted.antagonistConcept } : {}),
+      ...(extracted.centralConflict ? { centralConflict: extracted.centralConflict } : {}),
+      ...(extracted.centralMystery ? { centralMystery: extracted.centralMystery } : {}),
+      ...(extracted.stakes ? { stakes: extracted.stakes } : {}),
       themes: extracted.themes,
-      requestedFormat: extracted.requestedFormat,
-      requestedDurationMinutes: extracted.requestedDurationMinutes,
-      targetEpisodeCount: extracted.targetEpisodeCount,
+      ...(extracted.requestedFormat ? { requestedFormat: extracted.requestedFormat } : {}),
+      ...(extracted.requestedDurationMinutes !== undefined
+        ? { requestedDurationMinutes: extracted.requestedDurationMinutes }
+        : {}),
+      ...(extracted.targetEpisodeCount !== undefined
+        ? { targetEpisodeCount: extracted.targetEpisodeCount }
+        : {}),
       addUserConstraints:
         extracted.explicitUserConstraints.length > 0 ? extracted.explicitUserConstraints : [text],
       addDelegatedDimensions: extracted.delegatedDimensions,
@@ -1945,7 +3121,11 @@ export class CreativeDirectorOrchestrator {
       assistantQuestionsCount >= 1 ||
       !shouldCountAsSparselySpecified(updatedBrief, text);
 
-    let gapQuestions: string[] = [];
+    let focusedQuestion: string | undefined;
+    let questionRecommendation: string | undefined;
+    let questionWhyItMatters: string | undefined;
+    let creativeObservation: string | undefined;
+
     if (!readyForConcept) {
       try {
         const gapRes = await runStructuredPrompt({
@@ -1953,53 +3133,77 @@ export class CreativeDirectorOrchestrator {
           promptId: "director.gap-analyzer.v1",
           context: {
             brief: updatedBrief,
+            creativeDecisions: summarizeDecisionsForPrompt(decisions),
             priorAssistantQuestions: assistantQuestionsCount,
             latestUserMessage: text,
           },
           schema: gapAnalyzerOutputSchema,
           schemaName: "director_gap_analysis",
-          maxTokens: 500,
+          maxTokens: 600,
           temperature: 0.2,
         });
         readyForConcept = gapRes.readyForConcept || assistantQuestionsCount >= 1;
-        gapQuestions = gapRes.questions.slice(0, 2);
+        focusedQuestion = gapRes.focusedQuestion ?? gapRes.questions[0];
+        questionRecommendation = gapRes.recommendation;
+        questionWhyItMatters = gapRes.whyItMatters;
+        creativeObservation = gapRes.creativeObservation;
       } catch {
         readyForConcept = true;
       }
     }
 
-    if (!readyForConcept && gapQuestions.length > 0) {
+    if (!readyForConcept && focusedQuestion) {
       const briefWithQuestions = mergeCreativeBrief(updatedBrief, {
-        openQuestions: gapQuestions,
+        openQuestions: [focusedQuestion],
       });
-      const replyContent = `Great seed! Before I synthesize your Story Concept:\n${gapQuestions
-        .map((q, idx) => `${idx + 1}. ${q}`)
-        .join(
-          "\n",
-        )}\n\n(Or just say **"you decide"** and I'll lock in cohesive defaults and draft it right now.)`;
+      const replyParts: string[] = [];
+      if (creativeObservation) {
+        replyParts.push(creativeObservation);
+      } else if (extracted.creativePotential) {
+        replyParts.push(extracted.creativePotential);
+      } else {
+        replyParts.push("Great seed — this already has strong dramatic tension.");
+      }
+      replyParts.push(`**One focused question:** ${focusedQuestion}`);
+      if (questionRecommendation) {
+        replyParts.push(`**My recommendation:** ${questionRecommendation}`);
+      }
+      if (questionWhyItMatters) {
+        replyParts.push(`*Why this matters:* ${questionWhyItMatters}`);
+      }
+      replyParts.push(
+        `(Or say **"you decide"** and I'll lock in my recommendation and draft the Story Concept right now.)`,
+      );
+      const replyContent = replyParts.join("\n\n");
 
-      await this.deps.uow.runInTransaction(async (tx) => {
-        const fresh = await tx.creationSessions.findById(session.id);
-        if (!fresh) return;
-        await tx.creationSessions.update(
-          fresh.id,
-          { briefSummary: briefWithQuestions },
-          fresh.version,
-        );
-        await tx.creationMessages.create({
-          sessionId: fresh.id,
-          role: "assistant",
-          messageType: "question",
-          content: replyContent,
-          structuredPayload: { questions: gapQuestions },
-        });
-      });
-      return replyContent;
+      return {
+        doneMessage: replyContent,
+        messageType: "question",
+        structuredPayload: {
+          questions: [focusedQuestion],
+          ...(questionRecommendation ? { recommendation: questionRecommendation } : {}),
+          ...(questionWhyItMatters ? { whyItMatters: questionWhyItMatters } : {}),
+        },
+        alreadyPersistedByService: false,
+        nextBrief: briefWithQuestions,
+        nextCreativeState: sessionCreativeStateSchema.parse({
+          ...(session.creativeState ?? {}),
+          lastAssessmentSummary: assessment?.reasoning ?? null,
+        }),
+        decisionUpdates,
+        createdArtifacts: [],
+        analyticsEvents: [],
+      };
     }
 
     // Synthesize initial Story Concept
+    const rejectedForPrompt = [
+      ...decisions.filter((d) => d.status === "user_rejected").map((d) => d.value),
+      ...rejectionPhrases,
+    ];
     let generatedConcept: StoryConceptArtifact;
     let assistantMessage: string;
+    let aiDecisionProposals: CreativeDecisionUpdate[] = [];
 
     try {
       const res = await runStructuredPrompt({
@@ -2007,19 +3211,22 @@ export class CreativeDirectorOrchestrator {
         promptId: "director.concept-generator.v1",
         context: {
           brief: updatedBrief,
+          creativeDecisions: summarizeDecisionsForPrompt(decisions),
+          rejectedDecisions: rejectedForPrompt,
           latestUserMessage: text,
         },
         schema: conceptGenerationOutputSchema,
         schemaName: "director_story_concept",
-        maxTokens: 1400,
+        maxTokens: 1500,
         temperature: 0.4,
       });
       generatedConcept = res.concept;
       assistantMessage = res.assistantMessage;
+      aiDecisionProposals = res.aiDecisionsProposed;
     } catch {
       generatedConcept = storyConceptArtifactSchema.parse({
-        title: updatedBrief.titleHint || "Untitled Echoes",
-        logline: updatedBrief.premise || text,
+        title: updatedBrief.workingTitle || updatedBrief.titleHint || "Untitled Echoes",
+        logline: updatedBrief.narrativeHook || updatedBrief.premise || text,
         premise: updatedBrief.premise || text,
         genre: updatedBrief.genre || "Speculative Mystery",
         subgenres: updatedBrief.subgenres,
@@ -2031,64 +3238,95 @@ export class CreativeDirectorOrchestrator {
           updatedBrief.protagonistConcept || "A resourceful protagonist drawn into danger.",
         centralConflict:
           updatedBrief.centralConflict || "Uncovering a hidden truth before time runs out.",
+        ...(updatedBrief.centralMystery ? { centralMystery: updatedBrief.centralMystery } : {}),
+        ...(updatedBrief.stakes ? { stakes: updatedBrief.stakes } : {}),
         episode1Hook: "An unexpected anomaly forces the protagonist into action.",
         themes: updatedBrief.themes.length > 0 ? updatedBrief.themes : ["Truth", "Resilience"],
         targetFormat: updatedBrief.requestedFormat,
         targetDurationMinutes: updatedBrief.requestedDurationMinutes,
       });
-      assistantMessage = `I've drafted the Story Concept for **${generatedConcept.title}**. Review it in the panel on the right — you can edit any section directly, ask for changes in chat, or approve it to generate the Universe.`;
+      assistantMessage = `I've drafted the Story Concept for **${generatedConcept.title}**. Review it in the panel on the right — you can edit any section directly, ask for changes in chat, or approve it to prepare your Universe Creation Brief.`;
     }
 
     const syncedBrief = mergeCreativeBrief(updatedBrief, {
+      workingTitle: generatedConcept.title,
       titleHint: generatedConcept.title,
       premise: generatedConcept.premise,
       genre: generatedConcept.genre,
       tone: generatedConcept.tone,
+      narrativeHook: generatedConcept.logline,
       centralConflict: generatedConcept.centralConflict,
+      ...(generatedConcept.centralMystery
+        ? { centralMystery: generatedConcept.centralMystery }
+        : {}),
+      ...(generatedConcept.stakes ? { stakes: generatedConcept.stakes } : {}),
       openQuestions: [],
     });
 
-    await this.deps.uow.runInTransaction(async (tx) => {
-      const fresh = await tx.creationSessions.findById(session.id);
-      if (!fresh) return;
-      const conceptArtifact = await tx.creationArtifacts.createRevision({
-        sessionId: fresh.id,
-        artifactType: "story_concept",
-        status: "in_review",
-        source: "ai",
-        title: generatedConcept.title,
-        content: generatedConcept,
-        changeSummary: "Initial Story Concept draft",
-      });
-      await tx.creationArtifacts.markPreviousSuperseded(
-        fresh.id,
-        "story_concept",
-        conceptArtifact.id,
-      );
-      await tx.creationSessions.update(
-        fresh.id,
-        {
-          title: generatedConcept.title,
-          stage: "concept_review",
-          briefSummary: syncedBrief,
-          activeArtifactId: conceptArtifact.id,
-        },
-        fresh.version,
-      );
-      await tx.creationMessages.create({
-        sessionId: fresh.id,
-        role: "assistant",
-        messageType: "review_prompt",
-        content: assistantMessage,
-        structuredPayload: {
-          stage: "concept_review",
-          artifactId: conceptArtifact.id,
-          artifactType: "story_concept",
-        },
-      });
+    const conceptAiDecisions = buildDecisionUpdatesFromConcept({
+      concept: generatedConcept,
+      origin: "ai",
+      status: "ai_proposed",
+      artifactRevision: 1,
+      rationale: "Proposed in initial Story Concept draft",
+    });
+    const combinedDecisionUpdates: CreativeDecisionUpdate[] = [
+      ...conceptAiDecisions,
+      ...aiDecisionProposals,
+      ...decisionUpdates,
+    ];
+
+    const simulatedDecisionEntities: CreationDecisionEntity[] = [
+      ...decisions,
+      ...toSimulatedDecisionEntities(session.id, combinedDecisionUpdates, "preview"),
+    ];
+
+    const conceptReadiness = evaluateConceptReadiness({
+      concept: generatedConcept,
+      brief: syncedBrief,
+      decisions: simulatedDecisionEntities,
+      conceptRevision: 1,
     });
 
-    return assistantMessage;
+    return {
+      doneMessage: assistantMessage,
+      messageType: "review_prompt",
+      structuredPayload: {
+        stage: "concept_review",
+        artifactType: "story_concept",
+        readinessEvaluation: conceptReadiness,
+      },
+      alreadyPersistedByService: false,
+      nextTitle: generatedConcept.title,
+      nextStage: "concept_review",
+      nextBrief: syncedBrief,
+      nextCreativeState: sessionCreativeStateSchema.parse({
+        ...(session.creativeState ?? {}),
+        lastReadinessEvaluation: conceptReadiness,
+        lastAssessmentSummary: assessment?.reasoning ?? null,
+      }),
+      decisionUpdates: combinedDecisionUpdates,
+      createdArtifacts: [
+        {
+          artifactType: "story_concept",
+          title: generatedConcept.title,
+          content: generatedConcept,
+          status: "in_review",
+          changeSummary: "Initial Story Concept draft",
+        },
+      ],
+      analyticsEvents: [
+        {
+          eventName: "concept_readiness_evaluated",
+          stage: "concept_review",
+          artifactType: "story_concept",
+          metadata: {
+            isReady: conceptReadiness.isReady,
+            blockerCount: conceptReadiness.blockingIssues.length,
+          },
+        },
+      ],
+    };
   }
 
   private async handleArtifactRevisionTurn(params: {
@@ -2096,16 +3334,20 @@ export class CreativeDirectorOrchestrator {
     artifact: CreationArtifactEntity;
     allArtifacts: CreationArtifactEntity[];
     recentMessages?: CreationMessageEntity[];
+    decisions?: CreationDecisionEntity[];
+    messageId?: string;
     feedback: string;
     requestAlternatives: boolean;
     targetSection?: string;
     targetEntity?: string;
-  }): Promise<string> {
+  }): Promise<TurnExecutionOutcome> {
     const {
       session,
       artifact,
       allArtifacts,
       recentMessages = [],
+      decisions = [],
+      messageId,
       feedback,
       requestAlternatives,
       targetSection,
@@ -2123,11 +3365,7 @@ export class CreativeDirectorOrchestrator {
       const episode = await this.deps.repos.episodes.findById(session.episodeId);
       const run = await this.deps.repos.generationRuns.findById(session.activeGenerationRunId);
       if (episode && run && run.workflowType === "episode" && run.status === "awaiting_review") {
-        const nextFormat = feedback.toLowerCase().includes("screenplay")
-          ? ("screenplay" as const)
-          : feedback.toLowerCase().includes("prose")
-            ? ("prose" as const)
-            : undefined;
+        const nextFormat = detectRequestedEpisodeFormatFromText(feedback);
 
         await this.deps.uow.runInTransaction(async (tx) => {
           const freshSession = await tx.creationSessions.findById(session.id);
@@ -2147,7 +3385,10 @@ export class CreativeDirectorOrchestrator {
             role: "assistant",
             messageType: "status",
             content: `Applying your direction ("${feedback}") — regenerating the Episode draft cleanly without losing your Universe or Arc canon...`,
-            structuredPayload: { generationRunId: run.id },
+            structuredPayload: {
+              generationRunId: run.id,
+              ...(messageId ? { inReplyToMessageId: messageId } : {}),
+            },
           });
           await tx.creationAnalytics.record({
             sessionId: freshSession.id,
@@ -2172,7 +3413,9 @@ export class CreativeDirectorOrchestrator {
                 userId: session.userId,
                 expectedVersion: epDraft.draftVersion,
                 regeneratePrompt: feedback,
-                ...(nextFormat ? { regenerateFormat: nextFormat } : {}),
+                ...(nextFormat
+                  ? { regenerateFormat: nextFormat, regenerateOutputFormat: nextFormat }
+                  : {}),
                 comment: feedback,
               },
             },
@@ -2181,9 +3424,28 @@ export class CreativeDirectorOrchestrator {
             },
           );
         }
-        return "Regenerating Episode draft with your feedback.";
+        return {
+          doneMessage: "Regenerating Episode draft with your feedback.",
+          messageType: "status",
+          alreadyPersistedByService: true,
+          decisionUpdates: [],
+          createdArtifacts: [],
+          analyticsEvents: [],
+        };
       }
     }
+
+    const explicitRejections = extractRejectedIdeaPhrases(feedback);
+    const feedbackRejectionDecisions: CreativeDecisionUpdate[] = explicitRejections.map((phrase) => ({
+      topic: `avoid_${toDecisionSlug(phrase)}`,
+      value: phrase,
+      status: "user_rejected",
+      origin: "user",
+      relatedSections: ["contentBoundaries", "premise", "settingHook", "centralConflict"],
+      artifactType: artifact.artifactType,
+      artifactRevision: artifact.revision,
+      rationale: "Rejected explicitly in revision feedback",
+    }));
 
     // Targeted patch-based revision without full workflow regeneration
     const promptKey: PromptKey =
@@ -2201,28 +3463,100 @@ export class CreativeDirectorOrchestrator {
       session,
       artifact,
       recentContext,
+      decisions,
       feedback,
       requestAlternatives,
-      targetSection,
-      targetEntity,
+      ...(targetSection !== undefined ? { targetSection } : {}),
+      ...(targetEntity !== undefined ? { targetEntity } : {}),
     });
 
+    const extraPlanRejections: CreativeDecisionUpdate[] = patchPlan.rejectedIdeasToAvoid.map(
+      (phrase) => ({
+        topic: `avoid_${toDecisionSlug(phrase)}`,
+        value: phrase,
+        status: "user_rejected",
+        origin: "user",
+        relatedSections: ["contentBoundaries"],
+        artifactType: artifact.artifactType,
+        artifactRevision: artifact.revision,
+        rationale: "Extracted rejection boundary from revision feedback",
+      }),
+    );
+
+    const pendingDecisions: CreationDecisionEntity[] = [
+      ...decisions,
+      ...toSimulatedDecisionEntities(
+        session.id,
+        [...feedbackRejectionDecisions, ...extraPlanRejections],
+        "pending-rej",
+      ),
+    ];
+
     if (patchPlan.patches.length === 0) {
-      return this.postAssistantTextReply(session.id, patchPlan.summary);
+      return {
+        doneMessage: patchPlan.summary,
+        messageType: "text",
+        alreadyPersistedByService: false,
+        decisionUpdates: [...feedbackRejectionDecisions, ...extraPlanRejections, ...patchPlan.decisionUpdates],
+        createdArtifacts: [],
+        analyticsEvents: [],
+      };
+    }
+
+    const decisionViolations = findPatchDecisionViolations({
+      patches: patchPlan.patches,
+      decisions: pendingDecisions,
+      userFeedbackText: feedback,
+      ...(targetSection !== undefined ? { targetSection } : {}),
+    });
+
+    let candidatePlan = patchPlan;
+    if (decisionViolations.length > 0) {
+      const repaired = await this.repairPatchPlanDecisionViolations({
+        promptKey,
+        session,
+        artifact,
+        recentContext,
+        decisions: pendingDecisions,
+        feedback,
+        requestAlternatives,
+        violations: decisionViolations,
+        ...(targetSection !== undefined ? { targetSection } : {}),
+        ...(targetEntity !== undefined ? { targetEntity } : {}),
+      });
+      if (repaired) {
+        candidatePlan = repaired;
+      } else {
+        return {
+          doneMessage: `I held back automatic edits that would violate your established creative constraints (${decisionViolations.join(" ")}). Tell me if you want to intentionally override that decision or specify another change.`,
+          messageType: "text",
+          alreadyPersistedByService: false,
+          decisionUpdates: [...feedbackRejectionDecisions, ...extraPlanRejections],
+          createdArtifacts: [],
+          analyticsEvents: [],
+        };
+      }
     }
 
     const applied = await this.applyRevisionPatchesWithRecovery({
       session,
       artifact,
       promptKey,
-      patchPlan,
+      patchPlan: candidatePlan,
       recentContext,
       feedback,
-      targetSection,
-      targetEntity,
+      ...(targetSection !== undefined ? { targetSection } : {}),
+      ...(targetEntity !== undefined ? { targetEntity } : {}),
     });
     if (!applied.ok) {
-      return this.postAssistantTextReply(session.id, applied.reply);
+      return {
+        doneMessage: applied.reply,
+        messageType: "text",
+        alreadyPersistedByService: false,
+        decisionUpdates: [...feedbackRejectionDecisions, ...extraPlanRejections],
+        createdArtifacts: [],
+        analyticsEvents: [],
+      };
     }
 
     const { patched, summary } = applied;
@@ -2240,61 +3574,157 @@ export class CreativeDirectorOrchestrator {
           (r) => charNames.has(r.sourceCharacterId) && charNames.has(r.targetCharacterId),
         );
         if (validRels.length !== rels.relationships.length) {
-          await this.sessionService.patchArtifact(session.userId, session.id, relArtifact.id, {
-            expectedRevision: relArtifact.revision,
-            content: {
-              ...relArtifact.content,
-              relationships: validRels,
-              summary: "Updated relationships to match cast revisions.",
+          await this.sessionService.patchArtifact(
+            session.userId,
+            session.id,
+            relArtifact.id,
+            {
+              expectedRevision: relArtifact.revision,
+              content: {
+                ...relArtifact.content,
+                relationships: validRels,
+                summary: "Updated relationships to match cast revisions.",
+              },
+              changeSummary: "Pruned dangling relationships after character revision",
             },
-            changeSummary: "Pruned dangling relationships after character revision",
-          });
+            { sourceMode: "ai_revision" },
+          );
         }
       }
     }
 
-    await this.deps.uow.runInTransaction(async (tx) => {
-      await tx.creationAnalytics.record({
-        sessionId: session.id,
-        userId: session.userId,
+    const extraDecisionUpdates: CreativeDecisionUpdate[] = [
+      ...feedbackRejectionDecisions,
+      ...extraPlanRejections,
+      ...candidatePlan.decisionUpdates,
+    ];
+    let nextReadiness: ConceptReadinessEvaluation | null = null;
+    const analyticsEvents: TurnExecutionOutcome["analyticsEvents"] = [
+      {
         eventName: "revision_requested",
         stage: session.stage,
         artifactType: artifact.artifactType,
         metadata: { revision: patched.artifact.revision },
-      });
-      await tx.creationMessages.create({
-        sessionId: session.id,
-        role: "assistant",
-        messageType: "review_prompt",
-        content: summary,
-        structuredPayload: {
-          stage: patched.session.stage,
-          artifactId: patched.artifact.id,
-          artifactType: patched.artifact.artifactType,
-          revision: patched.artifact.revision,
-        },
-      });
-    });
+      },
+    ];
 
-    return summary;
+    if (artifact.artifactType === "story_concept") {
+      const parsedConcept = storyConceptArtifactSchema.safeParse(patched.artifact.content);
+      if (parsedConcept.success) {
+        const refreshedDecisions = this.deps.repos.creationDecisions
+          ? await this.deps.repos.creationDecisions.listBySession(session.id)
+          : pendingDecisions;
+        nextReadiness = evaluateConceptReadiness({
+          concept: parsedConcept.data,
+          brief: patched.session.briefSummary,
+          decisions: refreshedDecisions,
+          conceptRevision: patched.artifact.revision,
+        });
+        analyticsEvents.push({
+          eventName: "concept_readiness_evaluated",
+          stage: patched.session.stage,
+          artifactType: "story_concept",
+          metadata: {
+            isReady: nextReadiness.isReady,
+            blockerCount: nextReadiness.blockingIssues.length,
+          },
+        });
+      }
+    }
+
+    const finalSummary =
+      artifact.artifactType === "universe_creation_brief" &&
+      !/are you ready for me to build this universe\??/i.test(summary)
+        ? `${summary}\n\nAre you ready for me to build this universe?`
+        : summary;
+
+    return {
+      doneMessage: finalSummary,
+      messageType: "review_prompt",
+      structuredPayload: {
+        stage: patched.session.stage,
+        artifactId: patched.artifact.id,
+        artifactType: patched.artifact.artifactType,
+        revision: patched.artifact.revision,
+        ...(nextReadiness ? { readinessEvaluation: nextReadiness } : {}),
+        ...(artifact.artifactType === "universe_creation_brief"
+          ? { awaitingExplicitUniverseAuthorization: true }
+          : {}),
+      },
+      alreadyPersistedByService: false,
+      ...(nextReadiness || artifact.artifactType === "universe_creation_brief"
+        ? {
+            nextCreativeState: sessionCreativeStateSchema.parse({
+              ...(patched.session.creativeState ?? {}),
+              ...(nextReadiness ? { lastReadinessEvaluation: nextReadiness } : {}),
+              ...(artifact.artifactType === "universe_creation_brief"
+                ? { activeUniverseBriefRevision: patched.artifact.revision }
+                : {}),
+            }),
+          }
+        : {}),
+      decisionUpdates: extraDecisionUpdates,
+      createdArtifacts: [],
+      analyticsEvents,
+    };
   }
 
-  private async postAssistantTextReply(sessionId: string, messageText: string): Promise<string> {
-    await this.deps.uow.runInTransaction(async (tx) => {
-      await tx.creationMessages.create({
-        sessionId,
-        role: "assistant",
-        messageType: "text",
-        content: messageText,
+  private async repairPatchPlanDecisionViolations(params: {
+    promptKey: PromptKey;
+    session: CreationSessionEntity;
+    artifact: CreationArtifactEntity;
+    recentContext: Array<{ role: string; content: string }>;
+    decisions: CreationDecisionEntity[];
+    feedback: string;
+    requestAlternatives: boolean;
+    violations: string[];
+    targetSection?: string;
+    targetEntity?: string;
+  }): Promise<z.infer<typeof feedbackToPatchOutputSchema> | null> {
+    try {
+      const repaired = await runStructuredPrompt({
+        chatModel: this.deps.chatModel,
+        promptId:
+          params.promptKey === "director.concept-reviser.v1"
+            ? "director.feedback-to-patch.v1"
+            : params.promptKey,
+        context: {
+          artifactType: params.artifact.artifactType,
+          baseRevision: params.artifact.revision,
+          artifactContent: params.artifact.content,
+          brief: params.session.briefSummary,
+          creativeDecisions: summarizeDecisionsForPrompt(params.decisions),
+          rejectedDecisions: params.decisions
+            .filter((d) => d.status === "user_rejected")
+            .map((d) => d.value),
+          recentMessages: params.recentContext,
+          feedback: params.feedback,
+          targetSection: params.targetSection,
+          targetEntity: params.targetEntity,
+          previousValidationError: `Decision & rejection guardrails violated: ${params.violations.join("; ")}`,
+        },
+        schema: feedbackToPatchOutputSchema,
+        schemaName: "director_artifact_patches_decision_repair",
+        maxTokens: 1400,
+        temperature: 0.15,
       });
-    });
-    return messageText;
+      const remainingViolations = findPatchDecisionViolations({
+        patches: repaired.patches,
+        decisions: params.decisions,
+        userFeedbackText: params.feedback,
+        ...(params.targetSection !== undefined ? { targetSection: params.targetSection } : {}),
+      });
+      return remainingViolations.length === 0 ? repaired : null;
+    } catch {
+      return null;
+    }
   }
 
   private async runConceptReviserPatchPlan(params: {
     session: CreationSessionEntity;
     artifact: CreationArtifactEntity;
     recentContext: Array<{ role: string; content: string }>;
+    decisions?: CreationDecisionEntity[];
     feedback: string;
     requestAlternatives: boolean;
     priorPatchError?: string;
@@ -2307,6 +3737,10 @@ export class CreativeDirectorOrchestrator {
       context: {
         currentConcept: params.artifact.content,
         brief: params.session.briefSummary,
+        creativeDecisions: summarizeDecisionsForPrompt(params.decisions ?? []),
+        rejectedDecisions: (params.decisions ?? [])
+          .filter((d) => d.status === "user_rejected")
+          .map((d) => d.value),
         recentMessages: params.recentContext,
         feedback: params.feedback,
         requestAlternatives: params.requestAlternatives,
@@ -2333,6 +3767,9 @@ export class CreativeDirectorOrchestrator {
       patches: diffPatches,
       summary: summaryWithAlternatives,
       needsFullRegenerate: false,
+      rejectedIdeasToAvoid: [],
+      decisionUpdates: conceptRes.aiDecisionsProposed,
+      dependentSections: [],
     };
   }
 
@@ -2341,6 +3778,7 @@ export class CreativeDirectorOrchestrator {
     session: CreationSessionEntity;
     artifact: CreationArtifactEntity;
     recentContext: Array<{ role: string; content: string }>;
+    decisions?: CreationDecisionEntity[];
     feedback: string;
     requestAlternatives: boolean;
     targetSection?: string;
@@ -2351,6 +3789,7 @@ export class CreativeDirectorOrchestrator {
       session,
       artifact,
       recentContext,
+      decisions = [],
       feedback,
       requestAlternatives,
       targetSection,
@@ -2363,6 +3802,7 @@ export class CreativeDirectorOrchestrator {
           session,
           artifact,
           recentContext,
+          decisions,
           feedback,
           requestAlternatives,
           schemaName: "director_concept_alternatives",
@@ -2373,6 +3813,9 @@ export class CreativeDirectorOrchestrator {
           patches: [],
           summary: `Here are fresh angles based on "${feedback}":\n1. Raise immediate personal stakes for the protagonist.\n2. Introduce a ticking countdown tied directly to the setting.\nLet me know which angle you'd like me to lock in.`,
           needsFullRegenerate: false,
+          rejectedIdeasToAvoid: [],
+          decisionUpdates: [],
+          dependentSections: [],
         };
       }
     }
@@ -2386,6 +3829,10 @@ export class CreativeDirectorOrchestrator {
           baseRevision: artifact.revision,
           artifactContent: artifact.content,
           brief: session.briefSummary,
+          creativeDecisions: summarizeDecisionsForPrompt(decisions),
+          rejectedDecisions: decisions
+            .filter((d) => d.status === "user_rejected")
+            .map((d) => d.value),
           recentMessages: recentContext,
           feedback,
           targetSection,
@@ -2409,6 +3856,9 @@ export class CreativeDirectorOrchestrator {
         patches: [],
         summary: `I noted your feedback ("${feedback}") on **${artifact.title}**, though I couldn't map it automatically to a field patch. You can edit any field directly in the preview panel or specify the exact section/character to update.`,
         needsFullRegenerate: false,
+        rejectedIdeasToAvoid: [],
+        decisionUpdates: [],
+        dependentSections: [],
       };
     }
   }
@@ -2466,6 +3916,7 @@ export class CreativeDirectorOrchestrator {
           patches: normalizedPatches,
           changeSummary: patchPlan.summary,
         },
+        { sourceMode: "ai_revision" },
       );
       return { ok: true, patched, summary: patchPlan.summary };
     } catch (patchErr) {
@@ -2540,6 +3991,7 @@ export class CreativeDirectorOrchestrator {
             patches: normalizePatches(recoveredPlan.patches),
             changeSummary: recoveredPlan.summary,
           },
+          { sourceMode: "ai_revision" },
         );
         return { ok: true, patched, summary: recoveredPlan.summary };
       } catch (recoveryErr) {
@@ -2562,7 +4014,9 @@ export class CreativeDirectorOrchestrator {
     session: CreationSessionEntity,
     artifact: CreationArtifactEntity,
     text: string,
+    inReplyToMessageId?: string,
   ): Promise<string> {
+    const replyPayload = inReplyToMessageId ? { inReplyToMessageId } : {};
     try {
       const resolution = validateApprovalGate({
         session,
@@ -2573,13 +4027,53 @@ export class CreativeDirectorOrchestrator {
       });
 
       if (resolution.approvalKind === "concept") {
-        await this.workflowObserver.dispatchConceptApprovalUniverseWorkflow({
+        const prepared = await this.workflowObserver.prepareConceptBriefForConfirmation({
           sessionId: session.id,
           userId: session.userId,
           conceptArtifact: artifact,
           comment: text,
+          ...(inReplyToMessageId ? { inReplyToMessageId } : {}),
         });
-        return "Concept approved and Universe generation queued.";
+        return prepared.message.content;
+      }
+
+      if (resolution.approvalKind === "universe_creation_authorize") {
+        if (!isExplicitUniverseAuthorizationText(text)) {
+          const msg =
+            "Before building the universe, please confirm explicitly with **Build this universe** or say \"Yes, build this universe.\"";
+          await this.deps.uow.runInTransaction(async (tx) => {
+            await tx.creationMessages.create({
+              sessionId: session.id,
+              role: "assistant",
+              messageType: "review_prompt",
+              content: msg,
+              structuredPayload: {
+                stage: "universe_creation_confirmation",
+                awaitingExplicitUniverseAuthorization: true,
+                ...replyPayload,
+              },
+            });
+          });
+          return msg;
+        }
+        const conceptArt = await this.deps.repos.creationArtifacts.findLatestByType(
+          session.id,
+          "story_concept",
+        );
+        if (!conceptArt) {
+          throw new ValidationError("Story Concept artifact not found for universe authorization.");
+        }
+        await this.workflowObserver.dispatchAuthorizedUniverseWorkflow({
+          sessionId: session.id,
+          userId: session.userId,
+          expectedConceptRevision: conceptArt.revision,
+          expectedBriefRevision: artifact.revision,
+          authorizationMethod: "natural_language",
+          authorizationText: text,
+          idempotencyKey: `creation:${session.id}:nl:${inReplyToMessageId ?? Date.now()}`,
+          ...(inReplyToMessageId ? { inReplyToMessageId } : {}),
+        });
+        return "Universe creation authorized and queued.";
       }
 
       if (resolution.approvalKind === "universe_section") {
@@ -2618,6 +4112,7 @@ export class CreativeDirectorOrchestrator {
               stage: resolution.nextStage,
               artifactId: targetArt?.id ?? null,
               artifactType: targetArt?.artifactType ?? null,
+              ...replyPayload,
             },
           });
           return targetArt;
@@ -2644,6 +4139,7 @@ export class CreativeDirectorOrchestrator {
             role: "assistant",
             messageType: "status",
             content: "Finalizing canonical Universe approval and preparing Story Arc planning...",
+            structuredPayload: replyPayload,
           });
         });
         if (this.deps.queues.universe) {
@@ -2687,6 +4183,7 @@ export class CreativeDirectorOrchestrator {
             role: "assistant",
             messageType: "status",
             content: "Finalizing Story Arc approval and launching Episode 1 generation...",
+            structuredPayload: replyPayload,
           });
         });
         if (this.deps.queues.arc) {
@@ -2748,6 +4245,7 @@ export class CreativeDirectorOrchestrator {
           messageType: "status",
           content:
             "Approving Episode draft (keeping unapproved memory proposals pending until you review them explicitly)...",
+          structuredPayload: replyPayload,
         });
       });
 
@@ -2784,6 +4282,7 @@ export class CreativeDirectorOrchestrator {
           role: "assistant",
           messageType: "error",
           content: msg,
+          structuredPayload: replyPayload,
         });
       });
       return msg;
@@ -2794,7 +4293,9 @@ export class CreativeDirectorOrchestrator {
     session: CreationSessionEntity,
     targetStage: CreationStage,
     latestArtifacts: CreationArtifactEntity[],
+    inReplyToMessageId?: string,
   ): Promise<string> {
+    const replyPayload = inReplyToMessageId ? { inReplyToMessageId } : {};
     if (!isValidStageTransition(session.stage, targetStage)) {
       const msg = `Cannot jump directly from '${session.stage}' to '${targetStage}'. Use the review steps in order or edit the active artifact directly.`;
       await this.deps.uow.runInTransaction(async (tx) => {
@@ -2803,6 +4304,7 @@ export class CreativeDirectorOrchestrator {
           role: "assistant",
           messageType: "text",
           content: msg,
+          structuredPayload: replyPayload,
         });
       });
       return msg;
@@ -2810,6 +4312,7 @@ export class CreativeDirectorOrchestrator {
 
     const typeByStage: Partial<Record<CreationStage, CreationArtifactType>> = {
       concept_review: "story_concept",
+      universe_creation_confirmation: "universe_creation_brief",
       world_foundation_review: "world_foundation",
       character_review: "character_collection",
       universe_review: "universe_summary",
@@ -2840,6 +4343,7 @@ export class CreativeDirectorOrchestrator {
         structuredPayload: {
           stage: targetStage,
           artifactId: targetArtifact?.id ?? null,
+          ...replyPayload,
         },
       });
     });
@@ -2847,7 +4351,12 @@ export class CreativeDirectorOrchestrator {
     return `Moved back to ${targetStage}.`;
   }
 
-  private async handleRetry(session: CreationSessionEntity, userId: string): Promise<string> {
+  private async handleRetry(
+    session: CreationSessionEntity,
+    userId: string,
+    inReplyToMessageId?: string,
+  ): Promise<string> {
+    const replyPayload = inReplyToMessageId ? { inReplyToMessageId } : {};
     if (!session.activeGenerationRunId) {
       const msg = "There is no failed workflow step to retry right now.";
       await this.deps.uow.runInTransaction(async (tx) => {
@@ -2856,6 +4365,7 @@ export class CreativeDirectorOrchestrator {
           role: "assistant",
           messageType: "text",
           content: msg,
+          structuredPayload: replyPayload,
         });
       });
       return msg;
@@ -2870,6 +4380,7 @@ export class CreativeDirectorOrchestrator {
           role: "assistant",
           messageType: "text",
           content: msg,
+          structuredPayload: replyPayload,
         });
       });
       return msg;
@@ -2921,7 +4432,7 @@ export class CreativeDirectorOrchestrator {
         role: "assistant",
         messageType: "status",
         content: `Retrying the ${run.workflowType} generation workflow cleanly...`,
-        structuredPayload: { generationRunId: createdRun.id },
+        structuredPayload: { generationRunId: createdRun.id, ...replyPayload },
       });
 
       return createdRun;
@@ -2958,7 +4469,9 @@ export class CreativeDirectorOrchestrator {
     activeArtifact: CreationArtifactEntity | null,
     recentMessages: CreationMessageEntity[],
     question: string,
+    inReplyToMessageId?: string,
   ): Promise<string> {
+    const replyPayload = inReplyToMessageId ? { inReplyToMessageId } : {};
     let reply =
       "Review the artifact panel on the right, share any edits you'd like me to apply, or approve when you're ready to move forward.";
     try {
@@ -3000,6 +4513,7 @@ export class CreativeDirectorOrchestrator {
         role: "assistant",
         messageType: "text",
         content: reply,
+        structuredPayload: replyPayload,
       });
     });
 
@@ -3011,9 +4525,17 @@ export class CreativeDirectorOrchestrator {
     text: string,
     recentMessages: CreationMessageEntity[],
     latestArtifacts: CreationArtifactEntity[],
+    inReplyToMessageId?: string,
   ): Promise<string> {
+    const replyPayload = inReplyToMessageId ? { inReplyToMessageId } : {};
     if (!session.universeId) {
-      return this.handleContextualQuestion(session, null, recentMessages, text);
+      return this.handleContextualQuestion(
+        session,
+        null,
+        recentMessages,
+        text,
+        inReplyToMessageId,
+      );
     }
 
     const [universe, characters, arcs, episodesPage] = await Promise.all([
@@ -3171,6 +4693,7 @@ export class CreativeDirectorOrchestrator {
             durationMinutes,
             narrationWordsPerMinute: 145,
             format,
+            outputFormat: format,
             prompt: `${episodeSynopsis} Creator direction: ${text}`,
             focusCharacterIds:
               matchedCharIds.length > 0
@@ -3207,7 +4730,7 @@ export class CreativeDirectorOrchestrator {
           role: "assistant",
           messageType: "status",
           content: `${directive.reply}\n\nQueued generation for **${ep.title}** (${durationMinutes} min ${format.replace("_", " ")}).`,
-          structuredPayload: { episodeId: ep.id, generationRunId: epRun.id },
+          structuredPayload: { episodeId: ep.id, generationRunId: epRun.id, ...replyPayload },
         });
 
         return epRun;
@@ -3221,6 +4744,7 @@ export class CreativeDirectorOrchestrator {
             userId: session.userId,
             workflowType: "episode",
             idempotencyKey: created.idempotencyKey,
+            outputFormat: format,
           },
           {
             jobId: buildGenerationJobId(created.id, "start"),
@@ -3303,7 +4827,7 @@ export class CreativeDirectorOrchestrator {
           role: "assistant",
           messageType: "status",
           content: `${directive.reply}\n\nPlanning new Story Arc **${arc.name}**...`,
-          structuredPayload: { storyArcId: arc.id, generationRunId: arcRun.id },
+          structuredPayload: { storyArcId: arc.id, generationRunId: arcRun.id, ...replyPayload },
         });
 
         return arcRun;
@@ -3357,6 +4881,7 @@ export class CreativeDirectorOrchestrator {
         role: "assistant",
         messageType: "text",
         content: directive.reply,
+        structuredPayload: replyPayload,
       });
     });
 

@@ -1,9 +1,14 @@
 import { Router, type Request } from "express";
 import {
+  canonicalOutputFormatSchema,
+  convertEpisodeFormatRequestSchema,
   createEpisodeRequestSchema,
   generateEpisodeBodySchema,
+  outputFormatSchema,
   paginationQuerySchema,
+  regenerateEpisodeVersionRequestSchema,
   reviewActionRequestSchema,
+  reviewEpisodeVersionRequestSchema,
   reviewProposedChangeActionSchema,
   ttsAudioStatusSchema,
   updateEpisodeDraftRequestSchema,
@@ -15,6 +20,7 @@ import {
 import {
   areRoadmapDependenciesSatisfied,
   type EpisodeAudioProvider,
+  type EpisodeConversionService,
   type EpisodeService,
   type GenerationRunService,
   type ReviewApprovalService,
@@ -83,6 +89,8 @@ async function dispatchEpisodeGenerationRun(params: {
     }
   }
 
+  const requestedFormat = params.body.outputFormat ?? params.body.format ?? episode.format;
+
   const fullInput: Record<string, unknown> = {
     universeId: episode.universeId,
     ...(episode.storyArcId ? { storyArcId: episode.storyArcId } : {}),
@@ -90,7 +98,9 @@ async function dispatchEpisodeGenerationRun(params: {
     episodeType: episode.type,
     durationMinutes: params.body.durationMinutes ?? episode.durationMinutes,
     narrationWordsPerMinute: params.body.narrationWordsPerMinute ?? episode.narrationWordsPerMinute,
-    format: params.body.format ?? episode.format,
+    format: requestedFormat,
+    outputFormat: requestedFormat,
+    ...(params.body.narrativeConfig ? { narrativeConfig: params.body.narrativeConfig } : {}),
     prompt: params.body.prompt ?? (episode.synopsis.trim() || episode.title),
     focusCharacterIds: params.body.focusCharacterIds,
     ...(params.body.endingPreference ? { endingPreference: params.body.endingPreference } : {}),
@@ -130,6 +140,8 @@ async function dispatchEpisodeGenerationRun(params: {
         userId: params.userId,
         workflowType: "episode",
         idempotencyKey: run.idempotencyKey,
+        outputFormat: requestedFormat,
+        ...(params.body.narrativeConfig ? { narrativeConfig: params.body.narrativeConfig } : {}),
       },
       { jobName: "start" },
     );
@@ -141,6 +153,7 @@ async function dispatchEpisodeGenerationRun(params: {
 
 export function createEpisodesRouter(params: {
   episodeService: EpisodeService;
+  episodeConversionService?: EpisodeConversionService;
   universeService?: UniverseService;
   storyArcService?: StoryArcService;
   reviewApprovalService?: ReviewApprovalService;
@@ -323,6 +336,241 @@ export function createEpisodesRouter(params: {
       const versionId = parseUuidParam(req.params["versionId"], "versionId");
       const version = await params.episodeService.getVersion(user.id, episodeId, versionId);
       res.status(200).json({ data: version });
+    }),
+  );
+
+  router.post(
+    "/episodes/:episodeId/versions/convert",
+    generationLimiter,
+    params.authMiddleware.requireCsrf,
+    asyncHandler(async (req, res) => {
+      const { user } = getAuthContext(req);
+      const episodeId = parseUuidParam(req.params["episodeId"], "episodeId");
+
+      if (!params.episodeConversionService || !params.jobDispatcher) {
+        throw new InternalError(
+          "Episode format conversion service or job dispatcher is not configured.",
+        );
+      }
+
+      const rawBody =
+        typeof req.body === "object" && req.body !== null ? { ...(req.body as Record<string, unknown>) } : {};
+      if (rawBody["sourceVersionId"] === undefined) {
+        const episode = await params.episodeService.getOwnedEpisode(user.id, episodeId);
+        if (episode.status !== "published" && episode.status !== "approved") {
+          throw new ConflictError(
+            `Episode must be approved before generating an alternate format version (current status: '${episode.status}').`,
+          );
+        }
+        if (episode.publishedVersionId) {
+          rawBody["sourceVersionId"] = episode.publishedVersionId;
+        }
+      }
+
+      const body = parseWithSchema(convertEpisodeFormatRequestSchema, rawBody);
+      const result = await params.episodeConversionService.requestFormatConversion({
+        userId: user.id,
+        episodeId,
+        input: body,
+        explicitIdempotencyKey: req.header("idempotency-key") ?? body.idempotencyKey,
+      });
+
+      const resolvedSourceVersionId =
+        result.version.sourceVersionId ??
+        (typeof result.run.input["sourceVersionId"] === "string"
+          ? result.run.input["sourceVersionId"]
+          : body.sourceVersionId);
+      const resolvedSourceFormat =
+        result.version.sourceFormat ??
+        (typeof result.run.input["sourceFormat"] === "string"
+          ? (result.run.input["sourceFormat"] as typeof body.targetFormat)
+          : undefined);
+
+      let jobId = buildGenerationJobId(result.run.id, "convert");
+      const queue = queueNameForWorkflow("episode_format_conversion");
+      if (result.created || result.run.status === "queued") {
+        const dispatched = await params.jobDispatcher.enqueueGenerationJob(
+          {
+            runId: result.run.id,
+            userId: user.id,
+            workflowType: "episode_format_conversion",
+            jobType: "episode_format_conversion",
+            idempotencyKey: result.run.idempotencyKey,
+            episodeId,
+            sourceVersionId: resolvedSourceVersionId,
+            targetVersionId: result.version.id,
+            ...(resolvedSourceFormat ? { sourceFormat: resolvedSourceFormat } : {}),
+            targetFormat: body.targetFormat,
+            outputFormat: body.targetFormat,
+            ...(body.narrativeConfig ? { narrativeConfig: body.narrativeConfig } : {}),
+          },
+          { jobName: "convert" },
+        );
+        jobId = dispatched.jobId;
+      }
+
+      res.status(202).json({
+        data: {
+          run: result.run,
+          version: result.version,
+          created: result.created,
+          jobId,
+          queue,
+        },
+      });
+    }),
+  );
+
+  router.post(
+    "/episodes/:episodeId/versions/:versionId/review",
+    params.authMiddleware.requireCsrf,
+    asyncHandler(async (req, res) => {
+      const { user } = getAuthContext(req);
+      const episodeId = parseUuidParam(req.params["episodeId"], "episodeId");
+      const versionId = parseUuidParam(req.params["versionId"], "versionId");
+
+      if (!params.episodeConversionService) {
+        throw new InternalError("Episode format conversion service is not configured.");
+      }
+
+      const body = parseWithSchema(reviewEpisodeVersionRequestSchema, req.body ?? {});
+      const result = await params.episodeConversionService.reviewConvertedVersion({
+        userId: user.id,
+        episodeId,
+        versionId,
+        input: body,
+      });
+
+      res.status(200).json({ data: result });
+    }),
+  );
+
+  router.post(
+    "/episodes/:episodeId/versions/:versionId/approve",
+    params.authMiddleware.requireCsrf,
+    asyncHandler(async (req, res) => {
+      const { user } = getAuthContext(req);
+      const episodeId = parseUuidParam(req.params["episodeId"], "episodeId");
+      const versionId = parseUuidParam(req.params["versionId"], "versionId");
+
+      if (!params.episodeConversionService) {
+        throw new InternalError("Episode format conversion service is not configured.");
+      }
+
+      const rawBody =
+        typeof req.body === "object" && req.body !== null ? { ...(req.body as Record<string, unknown>) } : {};
+      rawBody["decision"] = "approve";
+      const body = parseWithSchema(reviewEpisodeVersionRequestSchema, rawBody);
+      const result = await params.episodeConversionService.reviewConvertedVersion({
+        userId: user.id,
+        episodeId,
+        versionId,
+        input: body,
+      });
+
+      res.status(200).json({ data: result });
+    }),
+  );
+
+  router.post(
+    "/episodes/:episodeId/versions/:versionId/reject",
+    params.authMiddleware.requireCsrf,
+    asyncHandler(async (req, res) => {
+      const { user } = getAuthContext(req);
+      const episodeId = parseUuidParam(req.params["episodeId"], "episodeId");
+      const versionId = parseUuidParam(req.params["versionId"], "versionId");
+
+      if (!params.episodeConversionService) {
+        throw new InternalError("Episode format conversion service is not configured.");
+      }
+
+      const rawBody =
+        typeof req.body === "object" && req.body !== null ? { ...(req.body as Record<string, unknown>) } : {};
+      rawBody["decision"] = "reject";
+      const body = parseWithSchema(reviewEpisodeVersionRequestSchema, rawBody);
+      const result = await params.episodeConversionService.reviewConvertedVersion({
+        userId: user.id,
+        episodeId,
+        versionId,
+        input: body,
+      });
+
+      res.status(200).json({ data: result });
+    }),
+  );
+
+  router.post(
+    "/episodes/:episodeId/versions/:versionId/regenerate",
+    generationLimiter,
+    params.authMiddleware.requireCsrf,
+    asyncHandler(async (req, res) => {
+      const { user } = getAuthContext(req);
+      const episodeId = parseUuidParam(req.params["episodeId"], "episodeId");
+      const versionId = parseUuidParam(req.params["versionId"], "versionId");
+
+      if (!params.episodeConversionService || !params.jobDispatcher) {
+        throw new InternalError(
+          "Episode format conversion service or job dispatcher is not configured.",
+        );
+      }
+
+      const body = parseWithSchema(regenerateEpisodeVersionRequestSchema, req.body ?? {});
+      const result = await params.episodeConversionService.regenerateConvertedVersion({
+        userId: user.id,
+        episodeId,
+        versionId,
+        input: body,
+        explicitIdempotencyKey: req.header("idempotency-key") ?? body.idempotencyKey,
+      });
+
+      const resolvedSourceVersionId =
+        result.version.sourceVersionId ??
+        (typeof result.run.input["sourceVersionId"] === "string"
+          ? result.run.input["sourceVersionId"]
+          : undefined);
+      const parsedSourceFormat = outputFormatSchema.safeParse(
+        result.version.sourceFormat ?? result.run.input["sourceFormat"],
+      );
+      const parsedTargetFormat = canonicalOutputFormatSchema.safeParse(
+        result.version.outputFormat ?? result.run.input["targetFormat"],
+      );
+
+      let jobId = buildGenerationJobId(result.run.id, "convert");
+      const queue = queueNameForWorkflow("episode_format_conversion");
+      if (result.created || result.run.status === "queued") {
+        const dispatched = await params.jobDispatcher.enqueueGenerationJob(
+          {
+            runId: result.run.id,
+            userId: user.id,
+            workflowType: "episode_format_conversion",
+            jobType: "episode_format_conversion",
+            idempotencyKey: result.run.idempotencyKey,
+            episodeId,
+            ...(resolvedSourceVersionId ? { sourceVersionId: resolvedSourceVersionId } : {}),
+            targetVersionId: result.version.id,
+            ...(parsedSourceFormat.success ? { sourceFormat: parsedSourceFormat.data } : {}),
+            ...(parsedTargetFormat.success
+              ? {
+                  targetFormat: parsedTargetFormat.data,
+                  outputFormat: parsedTargetFormat.data,
+                }
+              : {}),
+            ...(body.narrativeConfig ? { narrativeConfig: body.narrativeConfig } : {}),
+          },
+          { jobName: "convert" },
+        );
+        jobId = dispatched.jobId;
+      }
+
+      res.status(202).json({
+        data: {
+          run: result.run,
+          version: result.version,
+          created: result.created,
+          jobId,
+          queue,
+        },
+      });
     }),
   );
 

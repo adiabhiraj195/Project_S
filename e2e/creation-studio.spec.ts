@@ -29,7 +29,9 @@ test("full conversational Story Creation Studio lifecycle from idea spark to Uni
   await expect(page).toHaveURL(/\/studio\/[0-9a-f-]+$/, { timeout: 20_000 });
 
   // 3. Concept review appears
-  await expect(page.getByRole("button", { name: "Approve Concept & Build Universe" })).toBeVisible({
+  await expect(
+    page.getByRole("button", { name: "Approve Concept & Prepare Universe Brief" }),
+  ).toBeVisible({
     timeout: 30_000,
   });
 
@@ -48,8 +50,18 @@ test("full conversational Story Creation Studio lifecycle from idea spark to Uni
   await expect(page.getByText("Rev 3")).toBeVisible({ timeout: 25_000 });
   await expect(page.getByRole("heading", { level: 2, name: /Tideglass Chronicle/i })).toBeVisible();
 
-  // 6. Approve Concept -> Universe workflow runs -> World Foundation review appears
-  await page.getByRole("button", { name: "Approve Concept & Build Universe" }).click();
+  // 6. Approve Concept -> Universe Creation Brief confirmation step (NO Universe built yet!)
+  await page.getByRole("button", { name: "Approve Concept & Prepare Universe Brief" }).click();
+  await expect(page.getByText("Are you ready for me to build this universe?").first()).toBeVisible({
+    timeout: 20_000,
+  });
+  await expect(page.getByRole("button", { name: "Build this universe" })).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Approve World Foundation & Review Cast" }),
+  ).toHaveCount(0);
+
+  // 6b. Explicitly authorize Universe build -> Universe workflow runs -> World Foundation review appears
+  await page.getByRole("button", { name: "Build this universe" }).click();
   await expect(
     page.getByRole("button", { name: "Approve World Foundation & Review Cast" }),
   ).toBeVisible({ timeout: 35_000 });

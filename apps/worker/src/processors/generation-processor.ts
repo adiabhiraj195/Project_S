@@ -3,6 +3,8 @@ import { ZodError } from "zod";
 import {
   generationJobPayloadSchema,
   type GenerationJobPayload,
+  type NarrativeConfig,
+  type OutputFormat,
   type WorkflowType,
 } from "@story-engine/contracts";
 import type { GenerationRunEntity, RepositoryRegistry } from "@story-engine/domain";
@@ -13,6 +15,14 @@ export interface GenerationWorkflowExecutor {
     run: GenerationRunEntity;
     action: "start" | "resume";
     resumeData?: Record<string, unknown>;
+    jobType?: "episode_generation" | "episode_format_conversion";
+    jobEpisodeId?: string;
+    jobSourceVersionId?: string;
+    jobTargetVersionId?: string;
+    jobSourceFormat?: OutputFormat;
+    jobTargetFormat?: OutputFormat;
+    jobOutputFormat?: OutputFormat;
+    jobNarrativeConfig?: NarrativeConfig;
     logger: AppLogger;
   }): Promise<{
     status: "awaiting_review" | "approved" | "rejected";
@@ -114,6 +124,10 @@ export function createGenerationJobProcessor(deps: {
     }
 
     const executor = deps.executors[payload.workflowType];
+    const targetVersionId =
+      payload.targetVersionId ??
+      (typeof run.input["targetVersionId"] === "string" ? run.input["targetVersionId"] : undefined);
+
     if (!executor) {
       await deps.repos.generationRuns.update(run.id, {
         status: "failed",
@@ -124,6 +138,30 @@ export function createGenerationJobProcessor(deps: {
         },
         completedAt: new Date(),
       });
+      if (
+        payload.workflowType === "episode_format_conversion" &&
+        targetVersionId &&
+        deps.repos.episodes.updateVersion
+      ) {
+        try {
+          await deps.repos.episodes.updateVersion(targetVersionId, {
+            generationStatus: "failed",
+            generationMetadata: {
+              ...run.input,
+              error: {
+                code: "WORKFLOW_ERROR",
+                message: `No workflow executor registered for '${payload.workflowType}'.`,
+                retryable: false,
+              },
+            },
+          });
+        } catch (versionErr) {
+          jobLog.warn(
+            { err: versionErr instanceof Error ? versionErr.message : String(versionErr) },
+            "failed_to_mark_conversion_version_failed",
+          );
+        }
+      }
       throw new UnrecoverableError(`No workflow executor for '${payload.workflowType}'.`);
     }
 
@@ -139,6 +177,14 @@ export function createGenerationJobProcessor(deps: {
         run,
         action,
         ...(job.data.resumeData ? { resumeData: job.data.resumeData } : {}),
+        ...(payload.jobType ? { jobType: payload.jobType } : {}),
+        ...(payload.episodeId ? { jobEpisodeId: payload.episodeId } : {}),
+        ...(payload.sourceVersionId ? { jobSourceVersionId: payload.sourceVersionId } : {}),
+        ...(payload.targetVersionId ? { jobTargetVersionId: payload.targetVersionId } : {}),
+        ...(payload.sourceFormat ? { jobSourceFormat: payload.sourceFormat } : {}),
+        ...(payload.targetFormat ? { jobTargetFormat: payload.targetFormat } : {}),
+        ...(payload.outputFormat ? { jobOutputFormat: payload.outputFormat } : {}),
+        ...(payload.narrativeConfig ? { jobNarrativeConfig: payload.narrativeConfig } : {}),
         logger: jobLog,
       });
 
@@ -198,6 +244,26 @@ export function createGenerationJobProcessor(deps: {
           error: safeErr,
           completedAt: new Date(),
         });
+        if (
+          payload.workflowType === "episode_format_conversion" &&
+          targetVersionId &&
+          deps.repos.episodes.updateVersion
+        ) {
+          try {
+            await deps.repos.episodes.updateVersion(targetVersionId, {
+              generationStatus: "failed",
+              generationMetadata: {
+                ...run.input,
+                error: safeErr,
+              },
+            });
+          } catch (versionErr) {
+            jobLog.warn(
+              { err: versionErr instanceof Error ? versionErr.message : String(versionErr) },
+              "failed_to_mark_conversion_version_failed",
+            );
+          }
+        }
         if (deps.onRunLifecycleEvent) {
           try {
             await deps.onRunLifecycleEvent({

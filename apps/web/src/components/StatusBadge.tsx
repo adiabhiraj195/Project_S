@@ -3,6 +3,8 @@ import type {
   EpisodeStatus,
   GenerationRunStatus,
   UniverseStatus,
+  VersionGenerationStatus,
+  VersionReviewStatus,
 } from "@story-engine/contracts";
 import {
   AlertTriangleIcon,
@@ -205,6 +207,136 @@ export function EpisodeStatusBadge({ status }: { status: EpisodeStatus | (string
         >
           <SparklesIcon className="h-3.5 w-3.5" />
           Draft
+        </span>
+      );
+  }
+}
+
+export function VersionGenerationStatusBadge({
+  status,
+}: {
+  status: VersionGenerationStatus | (string & {});
+}) {
+  switch (status) {
+    case "completed":
+      return (
+        <span
+          data-testid="version-generation-status-badge"
+          className="inline-flex items-center gap-1 rounded-full border border-emerald-500/40 bg-emerald-950/60 px-2 py-0.5 text-xs font-semibold text-emerald-300"
+        >
+          <CheckCircleIcon className="h-3 w-3" />
+          Completed
+        </span>
+      );
+    case "failed":
+      return (
+        <span
+          data-testid="version-generation-status-badge"
+          className="inline-flex items-center gap-1 rounded-full border border-rose-500/50 bg-rose-950/70 px-2 py-0.5 text-xs font-semibold text-rose-200"
+        >
+          <AlertTriangleIcon className="h-3 w-3" />
+          Failed
+        </span>
+      );
+    case "validating":
+      return (
+        <span
+          data-testid="version-generation-status-badge"
+          className="inline-flex items-center gap-1 rounded-full border border-indigo-400/40 bg-indigo-950/60 px-2 py-0.5 text-xs font-semibold text-indigo-200"
+        >
+          <LoaderIcon className="h-3 w-3 animate-spin" />
+          Validating
+        </span>
+      );
+    case "evaluating":
+      return (
+        <span
+          data-testid="version-generation-status-badge"
+          className="inline-flex items-center gap-1 rounded-full border border-amber-400/40 bg-amber-950/60 px-2 py-0.5 text-xs font-semibold text-amber-200"
+        >
+          <LoaderIcon className="h-3 w-3 animate-spin" />
+          Evaluating
+        </span>
+      );
+    case "generating":
+      return (
+        <span
+          data-testid="version-generation-status-badge"
+          className="inline-flex items-center gap-1 rounded-full border border-sky-400/40 bg-sky-950/60 px-2 py-0.5 text-xs font-semibold text-sky-200"
+        >
+          <LoaderIcon className="h-3 w-3 animate-spin" />
+          Generating
+        </span>
+      );
+    default:
+      return (
+        <span
+          data-testid="version-generation-status-badge"
+          className="inline-flex items-center gap-1 rounded-full border border-slate-500/40 bg-slate-800/80 px-2 py-0.5 text-xs font-semibold text-slate-200"
+        >
+          <LoaderIcon className="h-3 w-3 animate-spin" />
+          Queued
+        </span>
+      );
+  }
+}
+
+export function VersionReviewStatusBadge({
+  status,
+  isPublished,
+}: {
+  status?: VersionReviewStatus | (string & {});
+  isPublished?: boolean;
+}) {
+  if (isPublished) {
+    return (
+      <span
+        data-testid="version-review-status-badge"
+        className="inline-flex items-center gap-1 rounded-full border border-emerald-500/40 bg-emerald-950/60 px-2 py-0.5 text-xs font-semibold text-emerald-300"
+      >
+        <CheckCircleIcon className="h-3 w-3" />
+        Published Canon
+      </span>
+    );
+  }
+  switch (status) {
+    case "approved":
+      return (
+        <span
+          data-testid="version-review-status-badge"
+          className="inline-flex items-center gap-1 rounded-full border border-emerald-400/40 bg-emerald-950/40 px-2 py-0.5 text-xs font-semibold text-emerald-200"
+        >
+          <CheckCircleIcon className="h-3 w-3" />
+          Approved
+        </span>
+      );
+    case "rejected":
+      return (
+        <span
+          data-testid="version-review-status-badge"
+          className="inline-flex items-center gap-1 rounded-full border border-rose-500/40 bg-rose-950/50 px-2 py-0.5 text-xs font-semibold text-rose-200"
+        >
+          <XCircleIcon className="h-3 w-3" />
+          Rejected
+        </span>
+      );
+    case "superseded":
+      return (
+        <span
+          data-testid="version-review-status-badge"
+          className="inline-flex items-center gap-1 rounded-full border border-slate-600 bg-slate-800/80 px-2 py-0.5 text-xs font-semibold text-slate-400"
+        >
+          Superseded
+        </span>
+      );
+    default:
+      return (
+        <span
+          data-testid="version-review-status-badge"
+          className="inline-flex items-center gap-1 rounded-full border border-amber-400/40 bg-amber-950/60 px-2 py-0.5 text-xs font-semibold text-amber-200"
+        >
+          <PauseCircleIcon className="h-3 w-3" />
+          Pending Review
         </span>
       );
   }

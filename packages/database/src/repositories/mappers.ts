@@ -7,6 +7,7 @@ import {
   continuityReportSchema,
   qualityEvaluationSchema,
   relationshipCurrentStateSchema,
+  storyPreservationReportSchema,
   structuredEpisodeSchema,
   type AutoGenerationConfig,
   type CharacterCurrentState,
@@ -14,8 +15,10 @@ import {
   type CharacterVoiceProfile,
   type ContentBoundaries,
   type ContinuityReport,
+  type OutputFormat,
   type QualityEvaluation,
   type RelationshipCurrentState,
+  type StoryPreservationReport,
   type StructuredEpisode,
 } from "@story-engine/contracts";
 import type { Prisma, PrismaClient } from "../client.js";
@@ -119,15 +122,21 @@ export function parseAutoGenConfig(value: Prisma.JsonValue): AutoGenerationConfi
 export function parseStructuredEpisode(
   value: Prisma.JsonValue,
   fallbackTitle: string,
-  fallbackFormat: "prose" | "screenplay" | "narration_script" | "audio_drama",
+  fallbackFormat: OutputFormat,
 ): StructuredEpisode {
   const parsed = structuredEpisodeSchema.safeParse(value);
-  if (parsed.success) return parsed.data;
+  if (parsed.success) {
+    return {
+      ...parsed.data,
+      outputFormat: parsed.data.outputFormat ?? parsed.data.format,
+    };
+  }
   return {
     schemaVersion: 1,
     episodeTitle: fallbackTitle,
     synopsis: "",
     format: fallbackFormat,
+    outputFormat: fallbackFormat,
     scenes: [
       {
         id: "scene_fallback",
@@ -164,5 +173,13 @@ export function parseQualityEvaluation(value: Prisma.JsonValue | null): QualityE
 export function parseContinuityReport(value: Prisma.JsonValue | null): ContinuityReport | null {
   if (!value) return null;
   const parsed = continuityReportSchema.safeParse(value);
+  return parsed.success ? parsed.data : null;
+}
+
+export function parseStoryPreservationReport(
+  value: Prisma.JsonValue | null,
+): StoryPreservationReport | null {
+  if (!value) return null;
+  const parsed = storyPreservationReportSchema.safeParse(value);
   return parsed.success ? parsed.data : null;
 }
