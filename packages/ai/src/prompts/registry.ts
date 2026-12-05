@@ -20,6 +20,9 @@ export type PromptKey =
   | "episode.format-renderer.v1"
   | "episode.story-evaluator.v1"
   | "episode.continuity-checker.v1"
+  | "episode.source-story-extractor.v1"
+  | "episode.format-converter.v1"
+  | "episode.story-preservation-validator.v1"
   | "memory.memory-extractor.v1"
   | "memory.proposal-validator.v1"
   | "director.intent-classifier.v1"
@@ -238,6 +241,69 @@ export const PROMPT_REGISTRY: Record<PromptKey, PromptTemplate> = {
     buildUserPrompt: (ctx) =>
       buildDelimitedUserPrompt(
         "Audit this episode against world rules, character profiles, knowledge states, prior canon, and format continuityGuidance.",
+        ctx,
+      ),
+  },
+  "episode.source-story-extractor.v1": {
+    id: "episode.source-story-extractor.v1",
+    version: "episode.source-story-extractor.v1",
+    systemPrompt: `You are a canonical story structure analyst preparing an approved episode for lossless cross-format adaptation. Extract the authoritative story blueprint from the approved source episode without inventing or altering any canon facts.
+Rules:
+- Treat the approved source episode as the single source of truth.
+- Capture ordered storyEvents with involvedCharacterIds, locations, and concrete outcomes.
+- Capture each participating character's motivations, key actions, and dialogue intent.
+- Capture all important revelations, conflicts and their outcomes, the exact episode ending, and continuity constraints.
+- If the source format is interactive_fiction, treat canonAnchors and canon continuation paths as canonical spine and note branch-specific alternate outcomes separately.
+- Identify format-specific or untranslatable elements (e.g., internal monologue when moving to visual/stage scripts, or audio SFX cues when moving to literary prose) and provide concrete adaptation guidance that preserves exact story meaning.
+${UNTRUSTED_CONTENT_SECURITY_DIRECTIVE}`,
+    buildUserPrompt: (ctx) =>
+      buildDelimitedUserPrompt(
+        "Extract the structured SourceStoryBlueprint and adaptation guidance from this approved source episode.",
+        ctx,
+      ),
+  },
+  "episode.format-converter.v1": {
+    id: "episode.format-converter.v1",
+    version: "episode.format-converter.v1",
+    systemPrompt: `You are an expert cross-format story adapter converting an ALREADY APPROVED episode into a new presentation format.
+Mandatory Conversion Rules:
+1. The source episode is user-approved and authoritative. Treat it as canon truth.
+2. DO NOT generate a new episode or new storyline.
+3. Preserve ALL established story events in their proper sequence and causal meaning.
+4. Preserve character identities, motivations, relationships, and dialogue intent (only reference provided canonical character IDs and location IDs).
+5. Preserve all important revelations, conflicts, and outcomes, including the exact episode ending.
+6. DO NOT invent new canon events, twists, or unestablished plot developments.
+7. Adapt the presentation idiom cleanly to the targetFormat (e.g., internal thoughts -> visible actions/subtext in screenplay or stage play; audio SFX cues -> sensory prose in novel/short story/audiobook; prose narration -> voice narration + SFX/ambience in audio drama).
+8. Identify information that cannot be literally represented in the target format and adapt it cleanly without altering its meaning or emotional truth.
+9. Follow every structural requirement, generation instruction, and schema rule of the target format (and never leak disallowed tags such as [SFX] into novel prose, short story, audiobook narration, or screenplay).
+10. Maintain strict consistency with universe rules, story arc placement, and continuity constraints.
+For interactive_fiction targets: distinguish clearly between canonical events (recorded in canonAnchors and isCanonPath: true nodes preserving the original approved episode ending as canon_continuation) and optional hypothetical alternate branches (isCanonPath: false). Never present hypothetical branches as mutations to original canon.
+${UNTRUSTED_CONTENT_SECURITY_DIRECTIVE}`,
+    buildUserPrompt: (ctx) =>
+      buildDelimitedUserPrompt(
+        "Convert the approved source episode into the target format strictly following the target schema, target generationInstructions, sourceStoryBlueprint, and source-preservation rules.",
+        ctx,
+      ),
+  },
+  "episode.story-preservation-validator.v1": {
+    id: "episode.story-preservation-validator.v1",
+    version: "episode.story-preservation-validator.v1",
+    systemPrompt: `You are a rigorous Narrative Preservation Auditor comparing a format-converted episode against its approved source episode and extracted SourceStoryBlueprint.
+Audit Checklist:
+- Detect missing important story events (missing_event).
+- Detect contradictory events (contradictory_event).
+- Detect newly invented canon events that did not occur in the source (invented_canon_event).
+- Detect changed character motivations (changed_character_motivation) or identities (changed_character_identity).
+- Detect changed dialogue intent (changed_dialogue_intent) or missing revelations (missing_revelation).
+- Detect changed conflict outcomes (changed_outcome), inconsistent episode endings (inconsistent_ending), missing character participation (missing_character_participation), or continuity mismatches (continuity_mismatch).
+Crucial Calibration:
+- DO NOT flag superficial wording differences, prose rephrasing, or valid format adaptations (e.g., expressing internal thoughts via physical action/subtext in a screenplay, converting [SFX] tags to sensory prose, or offering labeled non-canon hypothetical branches in interactive fiction when the canon spine and canonAnchors preserve the original story).
+- Use severity 'blocker' for critical story-preservation failures (missing critical plot events, contradicted outcomes/endings, invented canon events, altered character motivations). Use 'warning' or 'suggestion' for minor nuances.
+- Set passed=true only when blockerCount === 0 and preservationScore >= 7.0.
+${UNTRUSTED_CONTENT_SECURITY_DIRECTIVE}`,
+    buildUserPrompt: (ctx) =>
+      buildDelimitedUserPrompt(
+        "Compare the converted episode against the authoritative source episode and SourceStoryBlueprint, returning a structured StoryPreservationReport.",
         ctx,
       ),
   },

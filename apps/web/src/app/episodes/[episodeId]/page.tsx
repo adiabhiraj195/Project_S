@@ -1,23 +1,50 @@
 "use client";
 
 import Link from "next/link";
-import { useParams } from "next/navigation";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useParams, useRouter, useSearchParams } from "next/navigation";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AppShell } from "../../../components/AppShell";
 import { useRequireAuth } from "../../../components/AuthProvider";
 import { Breadcrumbs } from "../../../components/Breadcrumbs";
-import { HeadphonesIcon, PauseIcon, PlayIcon } from "../../../components/Icons";
-import { EpisodeStatusBadge } from "../../../components/StatusBadge";
-import type { InteractiveStateValue } from "@story-engine/contracts";
+import { GenerationRunTracker } from "../../../components/GenerationRunTracker";
+import { HeadphonesIcon, PauseIcon, PlayIcon, SparklesIcon } from "../../../components/Icons";
+import {
+  EpisodeStatusBadge,
+  VersionReviewStatusBadge,
+} from "../../../components/StatusBadge";
+import { GenerateAnotherFormatDialog } from "../../../components/episode/GenerateAnotherFormatDialog";
+import type { InteractiveStateValue, OutputFormat } from "@story-engine/contracts";
 import { ApiClientError, apiClient } from "../../../lib/api-client";
 import { getEpisodeFormatLabel } from "../../../lib/episode-formats";
 import type {
+  CanonicalOutputFormat,
   CharacterDto,
   EpisodeDto,
   EpisodeVersionDto,
+  GenerationRunDto,
   PlaybackProgressDto,
   TtsAudioStatusDto,
 } from "../../../lib/types";
+
+const ACTIVE_CONVERSION_GEN_STATUSES = new Set([
+  "queued",
+  "generating",
+  "validating",
+  "evaluating",
+]);
+
+function resolveReaderVersionFormat(ep: EpisodeDto, ver?: EpisodeVersionDto | null): OutputFormat {
+  if (!ver) return ep.outputFormat ?? ep.format;
+  return ver.outputFormat ?? ver.structuredContent.outputFormat ?? ep.outputFormat ?? ep.format;
+}
+
+function isReaderApprovedVersion(ep: EpisodeDto, ver: EpisodeVersionDto): boolean {
+  return (
+    ver.reviewStatus === "approved" ||
+    ver.isPublished ||
+    (ep.publishedVersionId === ver.id && (ep.status === "published" || ep.status === "approved"))
+  );
+}
 
 interface SpokenSegment {
   sceneIndex: number;
@@ -29,16 +56,24 @@ interface SpokenSegment {
   startSeconds: number;
 }
 
-export default function EpisodeReaderAndPlayerPage() {
+function EpisodeReaderContent() {
   const { user, loading: authLoading } = useRequireAuth();
   const params = useParams<{ episodeId: string }>();
+  const router = useRouter();
+  const searchParams = useSearchParams();
   const episodeId = params.episodeId;
+  const urlVersionId = searchParams.get("versionId");
 
   const [episode, setEpisode] = useState<EpisodeDto | null>(null);
   const [versions, setVersions] = useState<EpisodeVersionDto[]>([]);
   const [characters, setCharacters] = useState<CharacterDto[]>([]);
+  const [runs, setRuns] = useState<GenerationRunDto[]>([]);
   const [audioStatus, setAudioStatus] = useState<TtsAudioStatusDto | null>(null);
   const [savedProgress, setSavedProgress] = useState<PlaybackProgressDto | null>(null);
+  const [selectedVersionId, setSelectedVersionId] = useState<string | null>(urlVersionId);
+  const [formatDialogOpen, setFormatDialogOpen] = useState(false);
+  const [converting, setConverting] = useState(false);
+  const [conversionNotice, setConversionNotice] = useState<string | null>(null);
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -65,11 +100,15 @@ export default function EpisodeReaderAndPlayerPage() {
         apiClient.getEpisodeAudioStatus(episodeId),
         apiClient.getPlaybackProgress(episodeId),
       ]);
-      const charList = await apiClient.listCharacters(ep.universeId);
+      const [charList, runList] = await Promise.all([
+        apiClient.listCharacters(ep.universeId),
+        apiClient.listGenerationRuns({ universeId: ep.universeId, limit: 20 }),
+      ]);
 
       setEpisode(ep);
       setVersions(verList);
       setCharacters(charList);
+      setRuns(runList.filter((r) => r.episodeId === episodeId));
       setAudioStatus(tts);
       setSavedProgress(progress);
       if (progress) {
@@ -81,6 +120,12 @@ export default function EpisodeReaderAndPlayerPage() {
       setLoading(false);
     }
   }, [episodeId]);
+
+  useEffect(() => {
+    if (urlVersionId && urlVersionId !== selectedVersionId) {
+      setSelectedVersionId(urlVersionId);
+    }
+  }, [urlVersionId, selectedVersionId]);
 
   useEffect(() => {
     if (!user || !episodeId) return;
@@ -95,11 +140,107 @@ export default function EpisodeReaderAndPlayerPage() {
 
   const activeVersion = useMemo(() => {
     if (!episode || versions.length === 0) return null;
+    if (selectedVersionId) {
+      const chosen = versions.find((v) => v.id === selectedVersionId);
+      if (chosen) return chosen;
+    }
     if (episode.publishedVersionId) {
       return versions.find((v) => v.id === episode.publishedVersionId) ?? versions[0] ?? null;
     }
     return versions.find((v) => v.version === episode.currentDraftVersion) ?? versions[0] ?? null;
+  }, [episode, versions, selectedVersionId]);
+
+  const readerSwitchableVersions = useMemo(() => {
+    if (!episode) return [];
+    const approved = versions.filter((v) => isReaderApprovedVersion(episode, v));
+    return approved.length > 0
+      ? approved
+      : versions.filter((v) => (v.generationStatus ?? "completed") === "completed");
   }, [episode, versions]);
+
+  const activeConversionRuns = useMemo(
+    () =>
+      runs.filter(
+        (r) =>
+          r.workflowType === "episode_format_conversion" &&
+          (r.status === "queued" || r.status === "running" || r.status === "revising"),
+      ),
+    [runs],
+  );
+
+  const activeConversionTargetFormats = useMemo(() => {
+    const active = new Set<string>();
+    if (!episode) return active;
+    for (const ver of versions) {
+      if (ver.generationStatus && ACTIVE_CONVERSION_GEN_STATUSES.has(ver.generationStatus)) {
+        active.add(resolveReaderVersionFormat(episode, ver));
+      }
+    }
+    for (const run of activeConversionRuns) {
+      const tf = run.input["targetFormat"];
+      if (typeof tf === "string") active.add(tf);
+    }
+    return active;
+  }, [episode, versions, activeConversionRuns]);
+
+  const approvedTargetFormats = useMemo(() => {
+    const approved = new Set<string>();
+    if (!episode) return approved;
+    for (const ver of versions) {
+      if (isReaderApprovedVersion(episode, ver)) {
+        approved.add(resolveReaderVersionFormat(episode, ver));
+      }
+    }
+    return approved;
+  }, [episode, versions]);
+
+  const episodeIsApproved = Boolean(
+    episode && (episode.status === "published" || episode.status === "approved"),
+  );
+  const canConvertFromActive = Boolean(
+    episode && activeVersion && episodeIsApproved && isReaderApprovedVersion(episode, activeVersion),
+  );
+
+  const handleSelectReaderVersion = (versionId: string) => {
+    setSelectedVersionId(versionId);
+    setIfNodeId(null);
+    setIfState(null);
+    setIfHistory(null);
+    router.replace(`/episodes/${episodeId}?versionId=${encodeURIComponent(versionId)}`, {
+      scroll: false,
+    });
+  };
+
+  const handleStartFormatConversion = async (input: {
+    targetFormat: CanonicalOutputFormat;
+    instructions?: string;
+  }) => {
+    if (!episode || !activeVersion) return;
+    setConverting(true);
+    setError(null);
+    setConversionNotice(null);
+    try {
+      const res = await apiClient.convertEpisodeFormat(episode.id, {
+        sourceVersionId: activeVersion.id,
+        targetFormat: input.targetFormat,
+        ...(input.instructions ? { instructions: input.instructions } : {}),
+      });
+      setRuns((prev) => [res.run, ...prev.filter((r) => r.id !== res.run.id)]);
+      setFormatDialogOpen(false);
+      setConversionNotice(
+        `Queued ${getEpisodeFormatLabel(input.targetFormat)} conversion (v${res.version.version}). Open Review Studio once complete to inspect and approve.`,
+      );
+      await loadEpisodeReader();
+    } catch (err) {
+      setError(
+        err instanceof ApiClientError
+          ? err.message
+          : "Failed to queue alternate format conversion.",
+      );
+    } finally {
+      setConverting(false);
+    }
+  };
 
   const charNameMap = useMemo(() => new Map(characters.map((c) => [c.id, c.name])), [characters]);
 
@@ -250,8 +391,7 @@ export default function EpisodeReaderAndPlayerPage() {
   }
 
   const scenes = activeVersion?.structuredContent.scenes ?? [];
-  const effectiveFormat =
-    episode.outputFormat ?? activeVersion?.structuredContent.outputFormat ?? episode.format;
+  const effectiveFormat = resolveReaderVersionFormat(episode, activeVersion);
   const activeBeatId = isPlaying ? segments[activeSegmentIdx]?.beatId : null;
 
   const resolvedIfHistory =
@@ -276,22 +416,46 @@ export default function EpisodeReaderAndPlayerPage() {
               { label: episode.title },
             ]}
           />
-          <Link
-            href={`/episodes/${episode.id}/review`}
-            className="rounded-lg border border-accent/40 bg-accent/10 px-3 py-1.5 text-xs font-semibold text-accent transition hover:bg-accent/20"
-          >
-            Open Review Studio →
-          </Link>
+          <div className="flex flex-wrap items-center gap-2">
+            {canConvertFromActive && (
+              <button
+                type="button"
+                disabled={converting}
+                onClick={() => setFormatDialogOpen(true)}
+                data-testid="generate-another-format-btn"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-3.5 py-1.5 text-xs font-semibold text-slate-950 transition hover:bg-accentHover disabled:opacity-60"
+              >
+                <SparklesIcon className="h-3.5 w-3.5" />
+                <span>Generate Another Format</span>
+              </button>
+            )}
+            <Link
+              href={
+                activeVersion
+                  ? `/episodes/${episode.id}/review?versionId=${encodeURIComponent(activeVersion.id)}`
+                  : `/episodes/${episode.id}/review`
+              }
+              className="rounded-lg border border-accent/40 bg-accent/10 px-3 py-1.5 text-xs font-semibold text-accent transition hover:bg-accent/20"
+            >
+              Open Review Studio →
+            </Link>
+          </div>
         </div>
 
         <header className="studio-card rounded-2xl p-6">
           <div className="flex flex-wrap items-center gap-3">
             <EpisodeStatusBadge status={episode.status} />
             {activeVersion && (
-              <span className="rounded-md border border-borderSubtle bg-surfaceElevated px-2 py-0.5 font-mono text-xs text-slate-300">
-                v{activeVersion.version} ·{" "}
-                {activeVersion.isPublished ? "Published Canon" : "Draft Preview"}
-              </span>
+              <>
+                <span className="rounded-md border border-borderSubtle bg-surfaceElevated px-2 py-0.5 font-mono text-xs text-slate-300">
+                  v{activeVersion.version} ·{" "}
+                  {activeVersion.isPublished ? "Published Canon" : "Approved Format"}
+                </span>
+                <VersionReviewStatusBadge
+                  status={activeVersion.reviewStatus}
+                  isPublished={activeVersion.isPublished}
+                />
+              </>
             )}
             <span className="text-xs text-slate-400">
               {getEpisodeFormatLabel(effectiveFormat)} · {episode.durationMinutes} min
@@ -301,7 +465,63 @@ export default function EpisodeReaderAndPlayerPage() {
             {episode.title}
           </h1>
           <p className="mt-1.5 max-w-3xl text-sm text-slate-300">{episode.synopsis}</p>
+
+          {readerSwitchableVersions.length > 1 && (
+            <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-borderSubtle pt-3">
+              <span className="text-xs font-medium text-slate-400">Available Formats:</span>
+              {readerSwitchableVersions.map((ver) => {
+                const verFormat = resolveReaderVersionFormat(episode, ver);
+                const selected = activeVersion?.id === ver.id;
+                return (
+                  <button
+                    key={ver.id}
+                    type="button"
+                    onClick={() => handleSelectReaderVersion(ver.id)}
+                    className={`rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
+                      selected
+                        ? "border-accent bg-accent/15 text-accent"
+                        : "border-borderSubtle bg-canvas text-slate-300 hover:border-borderStrong hover:text-white"
+                    }`}
+                  >
+                    v{ver.version} · {getEpisodeFormatLabel(verFormat)}
+                    {ver.isPublished ? " (Canon)" : ""}
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </header>
+
+        {conversionNotice && (
+          <p
+            role="status"
+            className="rounded-xl border border-emerald-500/40 bg-emerald-950/40 px-4 py-3 text-xs text-emerald-200"
+          >
+            {conversionNotice}
+          </p>
+        )}
+
+        {activeConversionRuns.length > 0 && (
+          <div className="space-y-3">
+            {activeConversionRuns.map((run) => (
+              <GenerationRunTracker
+                key={run.id}
+                runId={run.id}
+                initialRun={run}
+                onStatusChange={(next) => {
+                  setRuns((prev) => [next, ...prev.filter((r) => r.id !== next.id)]);
+                  if (
+                    next.status === "awaiting_review" ||
+                    next.status === "approved" ||
+                    next.status === "failed"
+                  ) {
+                    void loadEpisodeReader();
+                  }
+                }}
+              />
+            ))}
+          </div>
+        )}
 
         {/* Audio-Ready Player Panel */}
         <section
@@ -683,6 +903,34 @@ export default function EpisodeReaderAndPlayerPage() {
           </div>
         )}
       </div>
+
+      {activeVersion && canConvertFromActive && (
+        <GenerateAnotherFormatDialog
+          open={formatDialogOpen}
+          episodeTitle={episode.title}
+          sourceVersionNumber={activeVersion.version}
+          sourceFormat={effectiveFormat}
+          activeTargetFormats={activeConversionTargetFormats}
+          approvedTargetFormats={approvedTargetFormats}
+          submitting={converting}
+          onClose={() => setFormatDialogOpen(false)}
+          onConfirm={handleStartFormatConversion}
+        />
+      )}
     </AppShell>
+  );
+}
+
+export default function EpisodeReaderAndPlayerPage() {
+  return (
+    <Suspense
+      fallback={
+        <AppShell>
+          <p className="text-sm text-slate-300">Loading episode reader…</p>
+        </AppShell>
+      }
+    >
+      <EpisodeReaderContent />
+    </Suspense>
   );
 }

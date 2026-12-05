@@ -7,6 +7,7 @@ import {
   continuityReportSchema,
   qualityEvaluationSchema,
   relationshipCurrentStateSchema,
+  storyPreservationReportSchema,
   structuredEpisodeSchema,
   type AutoGenerationConfig,
   type CharacterCurrentState,
@@ -17,6 +18,7 @@ import {
   type OutputFormat,
   type QualityEvaluation,
   type RelationshipCurrentState,
+  type StoryPreservationReport,
   type StructuredEpisode,
 } from "@story-engine/contracts";
 import type { Prisma, PrismaClient } from "../client.js";
@@ -171,5 +173,13 @@ export function parseQualityEvaluation(value: Prisma.JsonValue | null): QualityE
 export function parseContinuityReport(value: Prisma.JsonValue | null): ContinuityReport | null {
   if (!value) return null;
   const parsed = continuityReportSchema.safeParse(value);
+  return parsed.success ? parsed.data : null;
+}
+
+export function parseStoryPreservationReport(
+  value: Prisma.JsonValue | null,
+): StoryPreservationReport | null {
+  if (!value) return null;
+  const parsed = storyPreservationReportSchema.safeParse(value);
   return parsed.success ? parsed.data : null;
 }

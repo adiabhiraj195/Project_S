@@ -40,8 +40,11 @@ import type {
   RelationshipScope,
   RoadmapItemStatus,
   StoryArcPlan,
+  StoryPreservationReport,
   StructuredEpisode,
   UniverseStatus,
+  VersionGenerationStatus,
+  VersionReviewStatus,
   WorkflowType,
   WorldRuleConstraintType,
   WorldRuleSeverity,
@@ -283,16 +286,26 @@ export interface EpisodeVersionEntity {
   id: string;
   episodeId: string;
   version: number;
+  outputFormat?: OutputFormat;
+  sourceVersionId?: string | null;
+  sourceFormat?: OutputFormat | null;
   structuredContent: StructuredEpisode;
   renderedContent: string;
   wordCount: number;
   narrationWordCount: number;
   generationRunId: string | null;
+  generationStatus?: VersionGenerationStatus;
+  reviewStatus?: VersionReviewStatus;
   qualityEvaluation: QualityEvaluation | null;
   continuityReport: ContinuityReport | null;
+  storyPreservationReport?: StoryPreservationReport | null;
   isPublished: boolean;
   createdBy: string;
+  approvedBy?: string | null;
+  approvedAt?: Date | null;
+  reviewComment?: string | null;
   changeSummary: string | null;
+  generationMetadata?: Record<string, unknown>;
   createdAt: Date;
 }
 
@@ -634,8 +647,17 @@ export interface EpisodeRepository {
   createVersion(
     input: Omit<EpisodeVersionEntity, "id" | "createdAt"> & { id?: string },
   ): Promise<EpisodeVersionEntity>;
+  updateVersion?(
+    versionId: string,
+    data: Partial<Omit<EpisodeVersionEntity, "id" | "episodeId" | "version" | "createdAt">>,
+  ): Promise<EpisodeVersionEntity>;
   findVersionById(versionId: string): Promise<EpisodeVersionEntity | null>;
   findVersionByNumber(episodeId: string, version: number): Promise<EpisodeVersionEntity | null>;
+  findActiveConversionVersion?(
+    episodeId: string,
+    targetFormat: OutputFormat,
+  ): Promise<EpisodeVersionEntity | null>;
+  allocateNextVersionNumber?(episodeId: string): Promise<number>;
   listVersions(episodeId: string): Promise<EpisodeVersionEntity[]>;
   markVersionPublished(
     versionId: string,
@@ -754,6 +776,10 @@ export interface GenerationRunRepository {
   findById(id: string): Promise<GenerationRunEntity | null>;
   findByIdempotencyKey(idempotencyKey: string): Promise<GenerationRunEntity | null>;
   findActiveForRoadmapItem(roadmapItemId: string): Promise<GenerationRunEntity | null>;
+  findActiveConversionForEpisode?(
+    episodeId: string,
+    targetFormat: OutputFormat,
+  ): Promise<GenerationRunEntity | null>;
   listByUser(
     userId: string,
     pagination: PaginationParams & { status?: GenerationRunStatus; universeId?: string },

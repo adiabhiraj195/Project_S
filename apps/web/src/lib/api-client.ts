@@ -1,6 +1,7 @@
 import type {
   ApproveCreationArtifactRequest,
   AuthorizeUniverseCreationRequest,
+  ConvertEpisodeFormatRequest,
   CreateCharacterRequest,
   CreateCreationSessionRequest,
   CreateEpisodeRequest,
@@ -14,9 +15,11 @@ import type {
   GenerateStoryArcRequest,
   LoginRequest,
   PatchCreationArtifactRequest,
+  RegenerateEpisodeVersionRequest,
   RegisterRequest,
   ReorderRoadmapRequest,
   ReviewActionRequest,
+  ReviewEpisodeVersionRequest,
   ReviseCreationArtifactRequest,
   SendCreationMessageRequest,
   UniverseCreationInput,
@@ -36,6 +39,7 @@ import type {
   AuthResponseDto,
   CharacterDto,
   CharacterRelationshipDto,
+  ConvertEpisodeFormatResponseDto,
   CreationArtifactDto,
   CreationMessageDto,
   CreationProgressEvent,
@@ -54,6 +58,7 @@ import type {
   PlotThreadDto,
   ProposedMemoryChangeDto,
   PublishEpisodeResultDto,
+  ReviewEpisodeVersionResponseDto,
   SendCreationMessageResponse,
   StoryArcDto,
   StoryArcVersionDto,
@@ -598,6 +603,54 @@ export class StoryEngineApiClient {
   async getEpisodeVersion(episodeId: string, versionId: string): Promise<EpisodeVersionDto> {
     const res = await this.request<EpisodeVersionDto>(
       `/episodes/${episodeId}/versions/${versionId}`,
+    );
+    return res.data;
+  }
+
+  async convertEpisodeFormat(
+    episodeId: string,
+    input: ConvertEpisodeFormatRequest,
+    idempotencyKey?: string,
+  ): Promise<ConvertEpisodeFormatResponseDto> {
+    const res = await this.request<ConvertEpisodeFormatResponseDto>(
+      `/episodes/${episodeId}/versions/convert`,
+      {
+        method: "POST",
+        body: input,
+        ...(idempotencyKey ? { idempotencyKey } : {}),
+      },
+    );
+    return res.data;
+  }
+
+  async reviewEpisodeVersion(
+    episodeId: string,
+    versionId: string,
+    input: ReviewEpisodeVersionRequest,
+  ): Promise<ReviewEpisodeVersionResponseDto> {
+    const res = await this.request<ReviewEpisodeVersionResponseDto>(
+      `/episodes/${episodeId}/versions/${versionId}/review`,
+      {
+        method: "POST",
+        body: input,
+      },
+    );
+    return res.data;
+  }
+
+  async regenerateEpisodeVersion(
+    episodeId: string,
+    versionId: string,
+    input: RegenerateEpisodeVersionRequest = {},
+    idempotencyKey?: string,
+  ): Promise<ConvertEpisodeFormatResponseDto> {
+    const res = await this.request<ConvertEpisodeFormatResponseDto>(
+      `/episodes/${episodeId}/versions/${versionId}/regenerate`,
+      {
+        method: "POST",
+        body: input,
+        ...(idempotencyKey ? { idempotencyKey } : {}),
+      },
     );
     return res.data;
   }

@@ -1,6 +1,7 @@
 import { Router } from "express";
 import { z } from "zod";
 import {
+  canonicalOutputFormatSchema,
   generationRunStatusSchema,
   outputFormatSchema,
   paginationQuerySchema,
@@ -110,6 +111,19 @@ export function createGenerationRunsRouter(params: {
           expectedVersion: body.draftVersion,
           ...(body.comment ? { reason: body.comment } : {}),
         };
+      } else if (run.workflowType === "episode_format_conversion") {
+        if (body.decision === "regenerate") {
+          throw new ValidationError(
+            "episode_format_conversion runs must be regenerated via the episode version regenerate endpoint.",
+          );
+        }
+        resumeData = {
+          decision: body.decision,
+          userId: user.id,
+          expectedVersion: body.draftVersion,
+          intentionalWarningNotes: body.intentionalWarningNotes,
+          ...(body.comment ? { comment: body.comment } : {}),
+        };
       } else {
         if (
           body.regenerateFormat &&
@@ -141,6 +155,8 @@ export function createGenerationRunsRouter(params: {
 
       const rawRunFormat = run.input["outputFormat"] ?? run.input["format"];
       let parsedJobOutputFormat: ReturnType<typeof outputFormatSchema.parse> | undefined;
+      let parsedSourceFormat: ReturnType<typeof outputFormatSchema.parse> | undefined;
+      let parsedTargetFormat: ReturnType<typeof canonicalOutputFormatSchema.parse> | undefined;
       if (run.workflowType === "episode") {
         const candidate = body.regenerateOutputFormat ?? body.regenerateFormat ?? rawRunFormat;
         if (candidate !== undefined) {
@@ -154,7 +170,31 @@ export function createGenerationRunsRouter(params: {
           }
           parsedJobOutputFormat = parsedCandidate.data;
         }
+      } else if (run.workflowType === "episode_format_conversion") {
+        const targetCandidate = run.input["targetFormat"] ?? rawRunFormat;
+        const parsedTarget = canonicalOutputFormatSchema.safeParse(targetCandidate);
+        if (parsedTarget.success) {
+          parsedTargetFormat = parsedTarget.data;
+          parsedJobOutputFormat = parsedTarget.data;
+        }
+        const parsedSource = outputFormatSchema.safeParse(run.input["sourceFormat"]);
+        if (parsedSource.success) {
+          parsedSourceFormat = parsedSource.data;
+        }
       }
+
+      const conversionEpisodeId =
+        run.workflowType === "episode_format_conversion" ? run.episodeId ?? undefined : undefined;
+      const conversionSourceVersionId =
+        run.workflowType === "episode_format_conversion" &&
+        typeof run.input["sourceVersionId"] === "string"
+          ? run.input["sourceVersionId"]
+          : undefined;
+      const conversionTargetVersionId =
+        run.workflowType === "episode_format_conversion" &&
+        typeof run.input["targetVersionId"] === "string"
+          ? run.input["targetVersionId"]
+          : undefined;
 
       const dispatched = await params.jobDispatcher.enqueueGenerationJob(
         {
@@ -162,6 +202,14 @@ export function createGenerationRunsRouter(params: {
           userId: user.id,
           workflowType: run.workflowType,
           idempotencyKey: run.idempotencyKey,
+          ...(run.workflowType === "episode_format_conversion"
+            ? { jobType: "episode_format_conversion" as const }
+            : {}),
+          ...(conversionEpisodeId ? { episodeId: conversionEpisodeId } : {}),
+          ...(conversionSourceVersionId ? { sourceVersionId: conversionSourceVersionId } : {}),
+          ...(conversionTargetVersionId ? { targetVersionId: conversionTargetVersionId } : {}),
+          ...(parsedSourceFormat ? { sourceFormat: parsedSourceFormat } : {}),
+          ...(parsedTargetFormat ? { targetFormat: parsedTargetFormat } : {}),
           ...(parsedJobOutputFormat ? { outputFormat: parsedJobOutputFormat } : {}),
         },
         {

@@ -23,6 +23,7 @@ import { StoryMemoryService } from "@story-engine/domain";
 import { createLogger, loadWorkerEnv } from "@story-engine/shared";
 import { startWorkerRuntime } from "../worker.js";
 import { ArcWorkflowExecutor } from "../workflows/arc-workflow.js";
+import { EpisodeFormatConversionWorkflowExecutor } from "../workflows/episode-conversion-workflow.js";
 import { EpisodeWorkflowExecutor } from "../workflows/episode-workflow.js";
 import { UniverseWorkflowExecutor } from "../workflows/universe-workflow.js";
 
@@ -440,21 +441,77 @@ function buildDeterministicE2EResponses(
         totalEstimatedWords: targetWordCount,
       };
     }
+    case "episode.source-story-extractor.v1": {
+      const charIds = extractJsonSectionIds(request.userPrompt, "characters");
+      const locIds = extractJsonSectionIds(request.userPrompt, "locations");
+      const sourceVersionId =
+        extractUntrustedValue(request.userPrompt, "sourceVersionId") ||
+        "11111111-1111-4111-8111-111111111111";
+      const sourceFormat = extractUntrustedValue(request.userPrompt, "sourceFormat") || "novel_prose";
+      return {
+        schemaVersion: 1,
+        sourceVersionId,
+        sourceFormat,
+        episodeTitle: "Echoes Across the Narrows",
+        synopsis: "Cora and Maren lock coordinates on the counterfeit beacon.",
+        objective: "Lock coordinates on the counterfeit beacon before dead tide closes the channel.",
+        hook: "An impossible pulse from submerged Tower Four shatters the watch rhythm.",
+        storyEvents: [
+          {
+            id: "ev_1",
+            sequence: 1,
+            summary: "Cora tracks the anomalous acoustic bearing toward submerged Tower Four.",
+            involvedCharacterIds: charIds.slice(0, 2),
+            locationId: locIds[0] ?? null,
+            outcome: "Bearing locked on submerged Tower Four.",
+            isCanonCritical: true,
+          },
+          {
+            id: "ev_2",
+            sequence: 2,
+            summary: "Maren records the acoustic proof onto wax cylinder before dead tide.",
+            involvedCharacterIds: charIds.slice(0, 2),
+            locationId: locIds[0] ?? null,
+            outcome: "Wax cylinder recording secured.",
+            isCanonCritical: true,
+          },
+        ],
+        characterParticipation: charIds.slice(0, 2).map((id, idx) => ({
+          characterId: id,
+          characterName: idx === 0 ? "Cora" : "Maren",
+          motivations: ["Protect the archipelago navigation lanes"],
+          keyActions: [idx === 0 ? "Aligns tuning fork bearing" : "Locks wax cylinder recording"],
+          dialogueIntents: [
+            idx === 0 ? "Warn about Tower Four bearing" : "Confirm evidence capture before dead tide",
+          ],
+        })),
+        revelations: ["Submerged Tower Four is transmitting a counterfeit harmonic signal."],
+        conflictsAndOutcomes: [
+          {
+            conflict: "Racing against dead tide to capture the transient counterfeit signal.",
+            outcome: "Signal coordinates and wax cylinder proof are secured in time.",
+          },
+        ],
+        episodeEnding: "Both keepers lock the prism shutter and secure proof of Tower Four's signal.",
+        continuityConstraints: ["Standard watch equipment operational before dead tide."],
+        untranslatableOrFormatSpecificElements: [],
+      };
+    }
+    case "episode.format-converter.v1":
     case "episode.scene-writer.v1": {
       const charIds = extractJsonSectionIds(request.userPrompt, "characters");
       const locIds = extractJsonSectionIds(request.userPrompt, "locations");
       const targetWords = extractNumberFromPrompt(request.userPrompt, "targetWordCount", 290);
       const speakerA = charIds[0] ?? "char_cora";
       const speakerB = charIds[1] ?? speakerA;
-      const xmlOutputFormatMatch = request.userPrompt.match(
-        /<untrusted_context label="(?:outputFormat|format)">\s*([a-z_]+)\s*<\/untrusted_context>/,
-      );
+      const untrustedTargetFormat =
+        extractUntrustedValue(request.userPrompt, "targetFormat") ||
+        extractUntrustedValue(request.userPrompt, "outputFormat") ||
+        extractUntrustedValue(request.userPrompt, "format");
       const outputFormatMatch = request.userPrompt.match(/"outputFormat":\s*"([a-z_]+)"/);
       const formatMatch =
-        xmlOutputFormatMatch ??
-        outputFormatMatch ??
-        request.userPrompt.match(/"format":\s*"([a-z_]+)"/);
-      const detectedFormat = formatMatch?.[1] ?? "audio_drama";
+        outputFormatMatch ?? request.userPrompt.match(/"format":\s*"([a-z_]+)"/);
+      const detectedFormat = untrustedTargetFormat || formatMatch?.[1] || "audio_drama";
       const narWords = Math.max(20, Math.round(targetWords * 0.45));
       const dlgAWords = Math.max(15, Math.round((targetWords - narWords) * 0.55));
       const dlgBWords = Math.max(15, targetWords - narWords - dlgAWords);
@@ -953,6 +1010,26 @@ function buildDeterministicE2EResponses(
         suggestionCount: 0,
         findings: [],
       };
+    case "episode.story-preservation-validator.v1": {
+      const sourceVersionId =
+        extractUntrustedValue(request.userPrompt, "sourceVersionId") ||
+        "11111111-1111-4111-8111-111111111111";
+      const sourceFormat = extractUntrustedValue(request.userPrompt, "sourceFormat") || "novel_prose";
+      const targetFormat = extractUntrustedValue(request.userPrompt, "targetFormat") || "screenplay";
+      return {
+        schemaVersion: 1,
+        sourceVersionId,
+        sourceFormat,
+        targetFormat,
+        preservationScore: 9.2,
+        passed: true,
+        blockerCount: 0,
+        warningCount: 0,
+        suggestionCount: 0,
+        summary: "Converted version preserves all source story events, character motivations, dialogue intent, revelations, and ending.",
+        findings: [],
+      };
+    }
     case "memory.memory-extractor.v1": {
       const charIds = extractJsonSectionIds(request.userPrompt, "knownCharacters");
       const firstChar = charIds[0] ?? null;
@@ -1601,6 +1678,14 @@ async function main(): Promise<void> {
     },
   });
 
+  const episodeConversionExecutor = new EpisodeFormatConversionWorkflowExecutor({
+    chatModel,
+    repos,
+    uow,
+    checkpointer,
+    logger,
+  });
+
   const runtime = await startWorkerRuntime({
     env,
     logger,
@@ -1613,6 +1698,7 @@ async function main(): Promise<void> {
       universe: universeExecutor,
       arc: arcExecutor,
       episode: episodeExecutor,
+      episode_format_conversion: episodeConversionExecutor,
     },
     memoryIndexer: {
       indexSource: async (params) => {

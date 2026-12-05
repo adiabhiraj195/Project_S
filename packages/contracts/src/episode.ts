@@ -1,6 +1,31 @@
 import { z } from "zod";
 import { nonEmptyStringSchema, stableIdSchema, uuidSchema } from "./common.js";
-import { endingTypeSchema, outputFormatChoiceSchema } from "./story-arc.js";
+import {
+  CANONICAL_EPISODE_FORMAT_IDS,
+  endingTypeSchema,
+  outputFormatChoiceSchema,
+} from "./story-arc.js";
+
+export const canonicalOutputFormatSchema = z.enum(CANONICAL_EPISODE_FORMAT_IDS);
+export type CanonicalOutputFormat = z.infer<typeof canonicalOutputFormatSchema>;
+
+export const versionGenerationStatusSchema = z.enum([
+  "queued",
+  "generating",
+  "validating",
+  "evaluating",
+  "completed",
+  "failed",
+]);
+export type VersionGenerationStatus = z.infer<typeof versionGenerationStatusSchema>;
+
+export const versionReviewStatusSchema = z.enum([
+  "pending_review",
+  "approved",
+  "rejected",
+  "superseded",
+]);
+export type VersionReviewStatus = z.infer<typeof versionReviewStatusSchema>;
 
 export const episodeTypeSchema = z.enum(["standalone", "arc_dependent"]);
 export type EpisodeType = z.infer<typeof episodeTypeSchema>;
@@ -592,3 +617,27 @@ export const ttsAudioStatusSchema = z.object({
     .default([]),
 });
 export type TtsAudioStatus = z.infer<typeof ttsAudioStatusSchema>;
+
+export const convertEpisodeFormatRequestSchema = z
+  .object({
+    sourceVersionId: uuidSchema,
+    targetFormat: canonicalOutputFormatSchema,
+    narrativeConfig: narrativeConfigSchema.optional(),
+    instructions: z.string().trim().max(3000).optional(),
+    idempotencyKey: z.string().trim().min(1).max(128).optional(),
+  });
+export type ConvertEpisodeFormatRequest = z.infer<typeof convertEpisodeFormatRequestSchema>;
+
+export const reviewEpisodeVersionRequestSchema = z.object({
+  decision: z.enum(["approve", "reject"]),
+  comment: z.string().trim().max(2000).optional(),
+  intentionalWarningNotes: z.record(nonEmptyStringSchema.max(1000)).default({}),
+});
+export type ReviewEpisodeVersionRequest = z.infer<typeof reviewEpisodeVersionRequestSchema>;
+
+export const regenerateEpisodeVersionRequestSchema = z.object({
+  instructions: z.string().trim().max(3000).optional(),
+  narrativeConfig: narrativeConfigSchema.optional(),
+  idempotencyKey: z.string().trim().min(1).max(128).optional(),
+});
+export type RegenerateEpisodeVersionRequest = z.infer<typeof regenerateEpisodeVersionRequestSchema>;

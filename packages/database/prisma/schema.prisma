@@ -175,6 +175,23 @@ enum WorkflowType {
   universe
   arc
   episode
+  episode_format_conversion
+}
+
+enum VersionGenerationStatus {
+  queued
+  generating
+  validating
+  evaluating
+  completed
+  failed
+}
+
+enum VersionReviewStatus {
+  pending_review
+  approved
+  rejected
+  superseded
 }
 
 enum CreationSessionMode {
@@ -633,23 +650,35 @@ model Episode {
 }
 
 model EpisodeVersion {
-  id                 String   @id @default(uuid()) @db.Uuid
-  episodeId          String   @db.Uuid
-  version            Int
-  structuredContent  Json
-  renderedContent    String   @db.Text
-  wordCount          Int
-  narrationWordCount Int      @default(0)
-  generationRunId    String?  @db.Uuid
-  qualityEvaluation  Json?
-  continuityReport   Json?
-  isPublished        Boolean  @default(false)
-  createdBy          String   @db.Uuid
-  changeSummary      String?
-  createdAt          DateTime @default(now())
+  id                      String                  @id @default(uuid()) @db.Uuid
+  episodeId               String                  @db.Uuid
+  version                 Int
+  outputFormat            OutputFormat            @default(audio_drama)
+  sourceVersionId         String?                 @db.Uuid
+  sourceFormat            OutputFormat?
+  structuredContent       Json
+  renderedContent         String                  @db.Text
+  wordCount               Int
+  narrationWordCount      Int                     @default(0)
+  generationRunId         String?                 @db.Uuid
+  generationStatus        VersionGenerationStatus @default(completed)
+  reviewStatus            VersionReviewStatus     @default(pending_review)
+  qualityEvaluation       Json?
+  continuityReport        Json?
+  storyPreservationReport Json?
+  isPublished             Boolean                 @default(false)
+  createdBy               String                  @db.Uuid
+  approvedBy              String?                 @db.Uuid
+  approvedAt              DateTime?
+  reviewComment           String?                 @db.Text
+  changeSummary           String?
+  generationMetadata      Json                    @default("{}")
+  createdAt               DateTime                @default(now())
 
   episode              Episode                @relation("EpisodeVersions", fields: [episodeId], references: [id], onDelete: Cascade)
   publishedForEpisode  Episode?               @relation("PublishedEpisodeVersion")
+  sourceVersion        EpisodeVersion?        @relation("EpisodeVersionLineage", fields: [sourceVersionId], references: [id], onDelete: SetNull)
+  derivedVersions      EpisodeVersion[]       @relation("EpisodeVersionLineage")
   generationRun        GenerationRun?         @relation(fields: [generationRunId], references: [id], onDelete: SetNull)
   episodeEvents        EpisodeEvent[]
   canonicalEvents      CanonicalEvent[]
@@ -658,6 +687,9 @@ model EpisodeVersion {
 
   @@unique([episodeId, version])
   @@index([episodeId, isPublished])
+  @@index([episodeId, generationStatus])
+  @@index([episodeId, reviewStatus])
+  @@index([sourceVersionId])
   @@map("episode_versions")
 }
 

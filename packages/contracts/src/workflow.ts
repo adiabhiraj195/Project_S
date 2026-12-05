@@ -18,7 +18,12 @@ import { proposedMemoryChangeSchema, retrievedMemoryItemSchema } from "./memory.
 import { arcCreationInputSchema, storyArcPlanSchema } from "./story-arc.js";
 import { universeBibleSchema, universeCreationInputSchema } from "./universe.js";
 
-export const workflowTypeSchema = z.enum(["universe", "arc", "episode"]);
+export const workflowTypeSchema = z.enum([
+  "universe",
+  "arc",
+  "episode",
+  "episode_format_conversion",
+]);
 export type WorkflowType = z.infer<typeof workflowTypeSchema>;
 
 export const generationRunStatusSchema = z.enum([
@@ -48,7 +53,13 @@ export const generationJobPayloadSchema = z.object({
   runId: uuidSchema,
   userId: uuidSchema,
   workflowType: workflowTypeSchema,
+  jobType: z.enum(["episode_generation", "episode_format_conversion"]).optional(),
   idempotencyKey: nonEmptyStringSchema.max(256),
+  episodeId: uuidSchema.optional(),
+  sourceVersionId: uuidSchema.optional(),
+  targetVersionId: uuidSchema.optional(),
+  sourceFormat: outputFormatSchema.optional(),
+  targetFormat: outputFormatSchema.optional(),
   outputFormat: outputFormatSchema.optional(),
   narrativeConfig: narrativeConfigSchema.optional(),
 });

@@ -184,7 +184,7 @@ function createApiFormatHarness() {
   const runs = new Map<string, GenerationRunEntity>();
   const dispatchedPayloads: Array<{
     payload: GenerationJobPayload;
-    jobName: "start" | "resume";
+    jobName: "start" | "resume" | "convert";
     resumeData?: Record<string, unknown>;
   }> = [];
 

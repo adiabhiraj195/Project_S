@@ -1,6 +1,7 @@
 import type {
   ArcStatus,
   AutoGenerationConfig,
+  CanonicalOutputFormat,
   CharacterCurrentState,
   CharacterProfile,
   CharacterStatus,
@@ -23,10 +24,13 @@ import type {
   RelationshipScope,
   RoadmapItemStatus,
   StoryArcPlan,
+  StoryPreservationReport,
   StructuredEpisode,
   TtsAudioStatus,
   UniverseBible,
   UniverseStatus,
+  VersionGenerationStatus,
+  VersionReviewStatus,
   WorkflowType,
   WorldRuleConstraintType,
   WorldRuleSeverity,
@@ -260,6 +264,11 @@ export interface EpisodeVersionDto {
   id: string;
   episodeId: string;
   version: number;
+  outputFormat?: OutputFormat;
+  sourceVersionId?: string | null;
+  sourceFormat?: OutputFormat | null;
+  generationStatus?: VersionGenerationStatus;
+  reviewStatus?: VersionReviewStatus;
   structuredContent: StructuredEpisode;
   renderedContent: string;
   wordCount: number;
@@ -267,11 +276,36 @@ export interface EpisodeVersionDto {
   generationRunId: string | null;
   qualityEvaluation: QualityEvaluation | null;
   continuityReport: ContinuityReport | null;
+  storyPreservationReport?: StoryPreservationReport | null;
   isPublished: boolean;
+  approvedBy?: string | null;
+  approvedAt?: string | null;
+  reviewComment?: string | null;
+  generationMetadata?: Record<string, unknown>;
   createdBy: string;
   changeSummary: string | null;
   createdAt: string;
 }
+
+export interface ConvertEpisodeFormatResponseDto {
+  run: GenerationRunDto;
+  version: EpisodeVersionDto;
+  created: boolean;
+  jobId: string;
+  queue: string;
+}
+
+export interface ReviewEpisodeVersionResponseDto {
+  episode: EpisodeDto;
+  version: EpisodeVersionDto;
+}
+
+export type {
+  CanonicalOutputFormat,
+  StoryPreservationReport,
+  VersionGenerationStatus,
+  VersionReviewStatus,
+};
 
 export interface ProposedMemoryChangeDto {
   id: string;

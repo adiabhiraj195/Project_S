@@ -1,5 +1,6 @@
 import { Router } from "express";
 import {
+  EpisodeConversionService,
   GenerationRunService,
   NOOP_EPISODE_AUDIO_PROVIDER,
   ReviewApprovalService,
@@ -27,6 +28,7 @@ export interface ApiV1Dependencies {
   universeService: UniverseService;
   storyArcService: StoryArcService;
   episodeService: EpisodeService;
+  episodeConversionService?: EpisodeConversionService;
   reviewApprovalService?: ReviewApprovalService;
   generationRunService?: GenerationRunService;
   jobDispatcher?: JobDispatcher;
@@ -46,6 +48,8 @@ export function createApiV1Router(deps: ApiV1Dependencies): Router {
     deps.generationRunService ?? new GenerationRunService(deps.repos, deps.uow);
   const reviewApprovalService =
     deps.reviewApprovalService ?? new ReviewApprovalService(deps.repos, deps.uow);
+  const episodeConversionService =
+    deps.episodeConversionService ?? new EpisodeConversionService(deps.repos, deps.uow);
   const ttsProvider = deps.ttsProvider ?? NOOP_EPISODE_AUDIO_PROVIDER;
   const allowedOrigins = deps.corsOrigin.split(",").map((origin) => origin.trim());
   const authMiddleware = createAuthMiddleware(authService, allowedOrigins);
@@ -97,6 +101,7 @@ export function createApiV1Router(deps: ApiV1Dependencies): Router {
   router.use(
     createEpisodesRouter({
       episodeService: deps.episodeService,
+      episodeConversionService,
       universeService: deps.universeService,
       storyArcService: deps.storyArcService,
       reviewApprovalService,
