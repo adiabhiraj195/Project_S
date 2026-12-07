@@ -483,7 +483,7 @@ export function buildUniverseCreationGraph(deps: UniverseWorkflowDeps) {
         genre: bible.genre,
         subgenres: bible.subgenres,
         tone: bible.tone,
-        targetAudience: bible.targetAudience,
+        targetAudience: bible.targetAudience ?? "",
         contentBoundaries: bible.contentBoundaries,
         worldOverview: bible.worldOverview,
         geographySummary: bible.geographySummary,

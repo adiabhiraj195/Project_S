@@ -78,7 +78,7 @@ function createScriptedChatProvider(options?: {
       ) ??
       req.userPrompt.match(/"outputFormat":\s*"([a-z_]+)"/) ??
       req.userPrompt.match(/"format":\s*"([a-z_]+)"/);
-    const detectedFormat = (versionFormat ?? formatMatch?.[1] ?? "audio_drama") as OutputFormat;
+    const detectedFormat = (versionFormat ?? formatMatch?.[1] ?? "novel_prose") as OutputFormat;
 
     if (promptId === "episode.narrative-state-analyzer.v1") {
       return {
@@ -675,7 +675,7 @@ function createInMemoryEpisodeHarness(options?: {
     updatedAt: now,
   };
 
-  const format: OutputFormat = options?.initialFormat ?? "audio_drama";
+  const format: OutputFormat = options?.initialFormat ?? "novel_prose";
   const episodes = new Map<string, EpisodeEntity>([
     [
       episodeId,
@@ -1186,9 +1186,9 @@ describe("BullMQ processor & LangGraph EpisodeWorkflow multi-format execution", 
   });
 
   it("preserves backward compatibility for legacy omitted/legacy formats and fails loudly on invalid formats", async () => {
-    // 1. Legacy omitted outputFormat -> defaults cleanly to audio_drama
+    // 1. Legacy omitted outputFormat -> defaults cleanly to novel_prose
     const legacyHarness = createInMemoryEpisodeHarness({
-      initialFormat: "audio_drama",
+      initialFormat: "novel_prose",
       runInput: {
         episodeId: "ep-legacy",
         durationMinutes: 2,
@@ -1213,7 +1213,7 @@ describe("BullMQ processor & LangGraph EpisodeWorkflow multi-format execution", 
       logger: createLogger({ service: "worker-unit", level: "silent" }),
     });
     expect(legacyOut.status).toBe("awaiting_review");
-    expect(legacyOut.result?.outputFormat).toBe("audio_drama");
+    expect(legacyOut.result?.outputFormat).toBe("novel_prose");
 
     // 1b. Legacy aliases 'prose' and 'narration_script' continue to work cleanly
     for (const legacyFmt of ["prose", "narration_script"] as const) {

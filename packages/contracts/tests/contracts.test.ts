@@ -421,22 +421,31 @@ describe("contracts: episodes, evaluation, memory & workflows", () => {
       userConstraints: ["No gore"],
       delegatedDimensions: ["tone"],
     });
-    expect(brief.requestedFormat).toBe("audio_drama");
-    expect(brief.requestedDurationMinutes).toBe(7);
+    expect(brief.requestedFormat).toBeNull();
+    expect(brief.requestedDurationMinutes).toBeNull();
+    expect(brief.targetEpisodeCount).toBeNull();
+    expect(brief.targetAudience).toBeNull();
+    expect(brief.contentBoundaries.ageRating).toBeNull();
 
     const concept = storyConceptArtifactSchema.safeParse({
       title: "Tideglass Archipelago",
       logline: "Signal keepers trace a phantom harbor chime.",
       premise: "Lighthouse towers channel acoustic memory.",
       genre: "Speculative Mystery",
-      tone: "Atmospheric noir",
-      targetAudience: "Adult",
+      tone: "Atmospheric suspense",
+      targetAudience: null,
       settingHook: "Seven volcanic islands in thick sea fog.",
       protagonistHook: "Chief Keeper Mara Vance.",
       centralConflict: "Tower Four wakes after decades of silence.",
       episode1Hook: "A distress bell tolls from empty water.",
     });
     expect(concept.success).toBe(true);
+    if (concept.success) {
+      expect(concept.data.targetFormat).toBeNull();
+      expect(concept.data.targetDurationMinutes).toBeNull();
+      expect(concept.data.targetEpisodeCount).toBeNull();
+      expect(concept.data.contentBoundaries.ageRating).toBeNull();
+    }
 
     const chars = characterCollectionArtifactSchema.safeParse({
       characters: [

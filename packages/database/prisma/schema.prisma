@@ -285,6 +285,14 @@ enum CreationAnalyticsEventName {
   session_paused
   session_resumed
   workflow_failed
+  conversation_summarized
+  strategy_proposed
+  impact_analyzed
+  change_plan_created
+  change_plan_approved
+  change_plan_rejected
+  arc_restructured
+  story_explained
 }
 
 enum CreativeDecisionStatus {
@@ -293,6 +301,7 @@ enum CreativeDecisionStatus {
   user_approved
   user_rejected
   needs_clarification
+  superseded
 }
 
 enum CreativeDecisionOrigin {
@@ -532,7 +541,7 @@ model StoryArc {
   name                 String
   synopsis             String    @db.Text
   plan                 Json      @default("{}")
-  autoGenerationConfig Json      @default("{\"enabled\":false,\"approvalPolicy\":\"review_required\",\"defaultFormat\":\"audio_drama\",\"defaultDurationMinutes\":7,\"maxPendingDrafts\":1}")
+  autoGenerationConfig Json      @default("{\"enabled\":false,\"approvalPolicy\":\"review_required\",\"defaultFormat\":null,\"defaultDurationMinutes\":7,\"maxPendingDrafts\":1}")
   status               ArcStatus @default(draft)
   currentVersion       Int       @default(1)
   createdAt            DateTime  @default(now())
@@ -621,7 +630,7 @@ model Episode {
   synopsis                String        @default("") @db.Text
   durationMinutes         Int           @default(7)
   narrationWordsPerMinute Int           @default(145)
-  format                  OutputFormat  @default(audio_drama)
+  format                  OutputFormat  @default(novel_prose)
   status                  EpisodeStatus @default(draft)
   currentDraftVersion     Int           @default(1)
   publishedVersionId      String?       @unique @db.Uuid
@@ -653,7 +662,7 @@ model EpisodeVersion {
   id                      String                  @id @default(uuid()) @db.Uuid
   episodeId               String                  @db.Uuid
   version                 Int
-  outputFormat            OutputFormat            @default(audio_drama)
+  outputFormat            OutputFormat            @default(novel_prose)
   sourceVersionId         String?                 @db.Uuid
   sourceFormat            OutputFormat?
   structuredContent       Json
@@ -975,6 +984,8 @@ model CreationSession {
   analyticsEvents        CreationAnalyticsEvent[]
   decisions              CreationDecision[]
   universeAuthorizations UniverseCreationAuthorization[]
+  storyDependencies      StoryDependency[]
+  storyChangePlans       StoryChangePlan[]
 
   @@index([userId, status, updatedAt])
   @@index([universeId, mode, updatedAt])
@@ -1041,20 +1052,24 @@ model CreationAnalyticsEvent {
 }
 
 model CreationDecision {
-  id               String                 @id @default(uuid()) @db.Uuid
-  sessionId        String                 @db.Uuid
-  decisionKey      String
-  topic            String
-  value            String                 @db.Text
-  status           CreativeDecisionStatus
-  origin           CreativeDecisionOrigin
-  rationale        String?                @db.Text
-  relatedSections  Json                   @default("[]")
-  revision         Int                    @default(1)
-  artifactType     CreationArtifactType?
-  artifactRevision Int?
-  createdAt        DateTime               @default(now())
-  updatedAt        DateTime               @updatedAt
+  id                     String                 @id @default(uuid()) @db.Uuid
+  sessionId              String                 @db.Uuid
+  decisionKey            String
+  topic                  String
+  value                  String                 @db.Text
+  status                 CreativeDecisionStatus
+  origin                 CreativeDecisionOrigin
+  rationale              String?                @db.Text
+  relatedSections        Json                   @default("[]")
+  revision               Int                    @default(1)
+  artifactType           CreationArtifactType?
+  artifactRevision       Int?
+  sourceMessageId        String?                @db.Uuid
+  confidence             Float?
+  relatedDecisionIds     Json                   @default("[]")
+  supersededByDecisionId String?                @db.Uuid
+  createdAt              DateTime               @default(now())
+  updatedAt              DateTime               @updatedAt
 
   session CreationSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
 
@@ -1084,4 +1099,93 @@ model UniverseCreationAuthorization {
   @@unique([sessionId, conceptRevision, briefRevision])
   @@index([sessionId, authorizedAt])
   @@map("universe_creation_authorizations")
+}
+
+enum StoryDependencyType {
+  defines
+  constrains
+  references
+  motivates
+  setups
+  pays_off
+  contradicts
+  depends_on
+}
+
+enum StoryDependencyProvenance {
+  deterministic
+  workflow
+  proposed
+}
+
+enum StoryDependencyStatus {
+  active
+  stale
+  superseded
+}
+
+enum ChangePlanScope {
+  minor_surgical
+  moderate_revision
+  major_structural
+}
+
+enum StoryChangePlanStatus {
+  proposed
+  approved
+  executing
+  executed
+  partially_executed
+  rejected
+  superseded
+  failed
+}
+
+model StoryDependency {
+  id             String                    @id @default(uuid()) @db.Uuid
+  sessionId      String                    @db.Uuid
+  dependencyKey  String
+  sourceType     String
+  sourceId       String
+  sourceField    String                    @default("")
+  targetType     String
+  targetId       String
+  targetField    String                    @default("")
+  dependencyType StoryDependencyType
+  description    String                    @db.Text
+  provenance     StoryDependencyProvenance @default(deterministic)
+  confidence     Float                     @default(1.0)
+  status         StoryDependencyStatus     @default(active)
+  createdAt      DateTime                  @default(now())
+  updatedAt      DateTime                  @updatedAt
+
+  session CreationSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@unique([sessionId, dependencyKey])
+  @@index([sessionId, status, sourceType, sourceId])
+  @@index([sessionId, status, targetType, targetId])
+  @@map("story_dependencies")
+}
+
+model StoryChangePlan {
+  id                String                @id @default(uuid()) @db.Uuid
+  sessionId         String                @db.Uuid
+  title             String
+  summary           String                @db.Text
+  creativeRationale String                @db.Text
+  tradeoffs         Json                  @default("[]")
+  scope             ChangePlanScope
+  status            StoryChangePlanStatus @default(proposed)
+  impactReport      Json
+  operations        Json
+  sourceMessageId   String?               @db.Uuid
+  approvedMessageId String?               @db.Uuid
+  executionSummary  String?               @db.Text
+  createdAt         DateTime              @default(now())
+  updatedAt         DateTime              @updatedAt
+
+  session CreationSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@index([sessionId, status, updatedAt])
+  @@map("story_change_plans")
 }

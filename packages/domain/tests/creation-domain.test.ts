@@ -504,6 +504,7 @@ describe("creation domain rules: readiness, universe confirmation brief & explic
         themes: ["Duty"],
         targetFormat: "audio_drama",
         targetDurationMinutes: 7,
+        targetEpisodeCount: null,
       },
       brief: baseSession.briefSummary,
       decisions: [],
@@ -569,6 +570,7 @@ describe("creation domain rules: readiness, universe confirmation brief & explic
         themes: [],
         targetFormat: "audio_drama",
         targetDurationMinutes: 7,
+        targetEpisodeCount: null,
       },
       brief: baseSession.briefSummary,
       decisions,
@@ -619,6 +621,7 @@ describe("creation domain rules: readiness, universe confirmation brief & explic
         themes: ["Duty"],
         targetFormat: "audio_drama",
         targetDurationMinutes: 7,
+        targetEpisodeCount: null,
       },
       brief: session.briefSummary,
     });
@@ -812,6 +815,7 @@ describe("creation domain rules: readiness, universe confirmation brief & explic
       themes: ["Truth", "Loyalty"],
       targetFormat: "audio_drama" as const,
       targetDurationMinutes: 8,
+      targetEpisodeCount: null,
     };
 
     const universeBrief = generateUniverseCreationBrief({

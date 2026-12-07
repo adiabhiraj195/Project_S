@@ -14,6 +14,7 @@ import {
   creativeDecisionUpdateSchema,
   creativeStateAssessmentSchema,
   directorActionSchema,
+  EPISODE_FORMAT_CATALOG,
   episodeDraftArtifactSchema,
   episodeRoadmapArtifactSchema,
   outputFormatSchema,
@@ -28,28 +29,48 @@ import {
   userIntentSchema,
   worldFoundationArtifactSchema,
   type ArcCreationInput,
+  type ArcRestructureProposal,
   type ArtifactPatch,
   type ConceptReadinessEvaluation,
+  type ConversationSummary,
   type CreationAnalyticsEventName,
   type CreationArtifactType,
   type CreationStage,
   type CreativeBrief,
   type CreativeDecisionUpdate,
   type CreativeStateAssessment,
+  type CreativeStrategy,
+  type CreatorPreference,
   type DirectorAction,
   type OutputFormat,
   type SessionCreativeState,
+  type StoryChangePlan,
   type StoryConceptArtifact,
   type UniverseCreationBriefArtifact,
   type UniverseCreationInput,
   type UserIntent,
 } from "@story-engine/contracts";
 import {
+  buildUserProductionDecisionUpdates,
+  detectRejectedFormatsFromText,
+  detectRequestedFormatFromText,
+  enforceProductionNeutralityOnConcept,
+  filterModelDecisionUpdatesForNeutrality,
+  isPendingFormatCancelText,
+  PROVISIONAL_SYSTEM_EPISODE_DURATION_MINUTES,
+  PROVISIONAL_SYSTEM_EPISODE_FORMAT,
+  reconcileConceptPatchesForNeutrality,
+  resolveExplicitProductionPreferences,
+  resolveFormatSelectionReply,
+  type ExplicitProductionPreferences,
+} from "./director/production-preferences.js";
+import {
   buildDecisionUpdatesFromConcept,
   buildUniverseSummaryFromArtifacts,
   compileUniverseCreationInput,
   CreationSessionService,
   evaluateConceptReadiness,
+  extractDeterministicStoryDependencies,
   findPatchDecisionViolations,
   generateUniverseCreationBrief,
   isExplicitUniverseAuthorizationText,
@@ -57,13 +78,17 @@ import {
   isValidStageTransition,
   mergeConceptReadinessEvaluations,
   mergeCreativeBrief,
+  reconcileCreativeDecisions,
   validateApprovalGate,
+  validatePostChangeConsistency,
   type CreationArtifactEntity,
   type CreationDecisionEntity,
   type CreationMessageEntity,
   type CreationSessionEntity,
+  type EpisodeRoadmapItemEntity,
   type GenerationRunEntity,
   type RepositoryRegistry,
+  type StoryArcEntity,
   type UnitOfWork,
   type UniverseCreationAuthorizationEntity,
 } from "@story-engine/domain";
@@ -79,6 +104,17 @@ import {
 import { UnrecoverableError, type Job, type Queue } from "bullmq";
 import { ZodError, z } from "zod";
 import type { GenerationRunLifecycleEvent } from "../processors/generation-processor.js";
+import { ArcWorkflowExecutor } from "./arc-workflow.js";
+import {
+  ArcIntelligenceDirector,
+  ChangeImpactAnalyzer,
+  CreativeContextBuilder,
+  CreativeStrategist,
+  evaluatePremiseCreativeRichness,
+  StoryExplanationEngine,
+  type ChangeImpactAnalysisOutcome,
+  type CreativeContextPackage,
+} from "./director/index.js";
 
 const intentClassifierOutputSchema = z.object({
   intent: userIntentSchema,
@@ -91,6 +127,12 @@ const intentClassifierOutputSchema = z.object({
   explicitUniverseBuildAuthorization: z.boolean().optional(),
   rejectedSignals: z.array(z.string().trim().max(300)).default([]),
   summaryForUser: z.string().trim().max(600),
+});
+
+const llmCreativeDecisionUpdateSchema = creativeDecisionUpdateSchema.omit({
+  sourceMessageId: true,
+  supersededByDecisionId: true,
+  relatedDecisionIds: true,
 });
 
 const ideaExtractorOutputSchema = z.object({
@@ -117,7 +159,7 @@ const ideaExtractorOutputSchema = z.object({
   delegatedDimensions: z.array(z.string().trim().max(120)).default([]),
   openQuestions: z.array(z.string().trim().max(400)).default([]),
   rejectedIdeas: z.array(z.string().trim().min(1).max(400)).default([]),
-  decisionUpdates: z.array(creativeDecisionUpdateSchema).default([]),
+  decisionUpdates: z.array(llmCreativeDecisionUpdateSchema).default([]),
 });
 
 const gapAnalyzerOutputSchema = z.object({
@@ -136,7 +178,7 @@ const conceptGenerationOutputSchema = z.object({
   concept: storyConceptArtifactSchema,
   assistantMessage: z.string().trim().min(1).max(3000),
   alternatives: z.array(z.string().trim().min(1).max(600)).default([]),
-  aiDecisionsProposed: z.array(creativeDecisionUpdateSchema).default([]),
+  aiDecisionsProposed: z.array(llmCreativeDecisionUpdateSchema).default([]),
   creativeTradeoffs: z.array(z.string().trim().max(400)).default([]),
   dependentSectionsSummary: z.string().trim().max(600).optional(),
 });
@@ -147,7 +189,7 @@ const feedbackToPatchOutputSchema = z.object({
   followUpQuestion: z.string().trim().max(500).optional(),
   needsFullRegenerate: z.boolean().default(false),
   rejectedIdeasToAvoid: z.array(z.string().trim().min(1).max(400)).default([]),
-  decisionUpdates: z.array(creativeDecisionUpdateSchema).default([]),
+  decisionUpdates: z.array(llmCreativeDecisionUpdateSchema).default([]),
   dependentSections: z.array(z.string().trim().max(120)).default([]),
 });
 
@@ -243,6 +285,7 @@ const STORY_CONCEPT_PATCHABLE_FIELDS: ReadonlyArray<keyof StoryConceptArtifact> 
   "themes",
   "targetFormat",
   "targetDurationMinutes",
+  "targetEpisodeCount",
   "notes",
 ];
 
@@ -250,6 +293,7 @@ function extractRejectedIdeaPhrases(text: string): string[] {
   const results = new Set<string>();
   const patterns = [
     /\bavoid\s+(?:any\s+)?([a-z0-9\s-]{3,55})(?:[.,;!?\n]|$|\s+and\s+)/gi,
+    /\breject(?:ing)?\s+(?:the\s+|any\s+)?([a-z0-9_\s-]{3,55})(?:[.,;!?\n]|$|\s+and\s+)/gi,
     /\bno\s+(?:supernatural|magic|time\s+travel|vampires?|zombies?|aliens?|chosen[-\s]one|romance|sci-fi|fantasy|horror|[a-z0-9-]{3,30}\s+elements?|[a-z0-9-]{3,30}\s+tropes?)/gi,
     /\bdon'?t\s+(?:include|use|add|make\s+it)\s+([a-z0-9\s-]{3,50})(?:[.,;!?\n]|$|\s+and\s+)/gi,
     /\bwithout\s+(?:any\s+)?([a-z0-9\s-]{3,50})(?:[.,;!?\n]|$|\s+and\s+)/gi,
@@ -294,6 +338,10 @@ function toSimulatedDecisionEntities(
     revision: 1,
     artifactType: u.artifactType ?? null,
     artifactRevision: u.artifactRevision ?? null,
+    sourceMessageId: u.sourceMessageId ?? null,
+    confidence: u.confidence ?? null,
+    relatedDecisionIds: u.relatedDecisionIds ?? [],
+    supersededByDecisionId: u.supersededByDecisionId ?? null,
     createdAt: now,
     updatedAt: now,
   }));
@@ -410,7 +458,7 @@ function inferArcInputFromUniverseAndBrief(params: {
     concept: conceptParts.join(" ").slice(0, 4900),
     theme: brief.themes[0] || "Trust, survival, and uncovering hidden truth",
     tone: brief.tone || universeTone,
-    targetEpisodeCount: brief.targetEpisodeCount || 5,
+    ...(brief.targetEpisodeCount !== null ? { targetEpisodeCount: brief.targetEpisodeCount } : {}),
     focusCharacterIds: focusIds,
     constraints: brief.userConstraints.slice(0, 8),
     idempotencyKey,
@@ -418,44 +466,60 @@ function inferArcInputFromUniverseAndBrief(params: {
 }
 
 function shouldCountAsSparselySpecified(brief: CreativeBrief, userMessageText: string): boolean {
-  const words = userMessageText.trim().split(/\s+/).filter(Boolean).length;
-  const hasExplicitToneOrCharacter =
-    Boolean(brief.tone.trim()) ||
-    Boolean(brief.protagonistConcept.trim()) ||
-    Boolean(brief.centralConflict.trim());
-  return words < 10 && !hasExplicitToneOrCharacter;
+  const evalResult = evaluatePremiseCreativeRichness({
+    messageText: userMessageText,
+    brief,
+    decisions: [],
+    activeConcept: null,
+    delegatedToAi: false,
+    priorAssistantTurnCount: 0,
+  });
+  return evalResult.isSparseOrGeneric;
+}
+
+function isHypotheticalWhatIfText(text: string): boolean {
+  const lower = text.trim().toLowerCase();
+  if (!lower.endsWith("?") && !/\b(what if|hypothetically|just curious|imagine if|suppose)\b/.test(lower)) {
+    return false;
+  }
+  const explicitCommand =
+    /^(please\s+)?(change|make|update|rewrite|set|turn|switch|remove|add|delete|merge|split)\b/.test(
+      lower,
+    );
+  return !explicitCommand && /\b(what if|hypothetically|suppose|what would happen if|could .+ happen)\b/.test(lower);
+}
+
+function isExplicitPlanApprovalText(text: string): boolean {
+  const lower = text.trim().toLowerCase();
+  return (
+    /\b(approve (?:the |this )?plan|execute (?:the |this )?plan|apply (?:those |these |the )?changes|go ahead with (?:the |that )?plan|yes,?\s*(?:apply|proceed|execute|do it))\b/.test(
+      lower,
+    ) && !hasObjectionOrQuestionMarkers(lower)
+  );
+}
+
+function isExplicitPlanRejectionText(text: string): boolean {
+  const lower = text.trim().toLowerCase();
+  return /\b(reject (?:the |this )?plan|cancel (?:the |this )?plan|never ?mind|don't apply|keep it as is|discard (?:the |this )?plan)\b/.test(
+    lower,
+  );
+}
+
+function isArcRestructureRequestText(text: string, stage: CreationStage): boolean {
+  const lower = text.toLowerCase();
+  const hasArcSignals =
+    stage === "arc_review" ||
+    stage === "arc_approval" ||
+    stage === "story_director" ||
+    stage === "completed";
+  if (!hasArcSignals) return false;
+  return /\b(merge episode|split episode|expand (?:the )?(?:arc|roadmap|story) to|reduce (?:the )?(?:arc|roadmap|story) to|\d+\s*episodes?|redesign (?:the )?ending|change (?:the )?ending|new ending|change midpoint|change climax|introduce (?:a )?subplot|resolve (?:the )?subplot|reorder episodes?|redistribute)\b/.test(
+    lower,
+  );
 }
 
 function detectRequestedEpisodeFormatFromText(text: string): OutputFormat | undefined {
-  const lower = text.toLowerCase();
-  if (/\b(interactive[\s_-]?fiction|choose[\s_-]?your[\s_-]?own|branching[\s_-]?story)\b/.test(lower)) {
-    return "interactive_fiction";
-  }
-  if (/\b(stage[\s_-]?play|theatre[\s_-]?play|theater[\s_-]?play)\b/.test(lower)) {
-    return "stage_play";
-  }
-  if (/\b(audiobook[\s_-]?narration|audiobook)\b/.test(lower)) {
-    return "audiobook_narration";
-  }
-  if (/\b(novel[\s_-]?prose|novel[\s_-]?style|novel[\s_-]?format|as a novel|into a novel)\b/.test(lower)) {
-    return "novel_prose";
-  }
-  if (/\b(short[\s_-]?story)\b/.test(lower)) {
-    return "short_story";
-  }
-  if (/\b(audio[\s_-]?drama)\b/.test(lower)) {
-    return "audio_drama";
-  }
-  if (/\b(narration[\s_-]?script)\b/.test(lower)) {
-    return "narration_script";
-  }
-  if (/\bscreenplay\b/.test(lower)) {
-    return "screenplay";
-  }
-  if (/\bprose\b/.test(lower)) {
-    return "prose";
-  }
-  return undefined;
+  return detectRequestedFormatFromText(text) ?? undefined;
 }
 
 function isSubstantialEpisodeRewriteFeedback(text: string): boolean {
@@ -650,7 +714,7 @@ export class CreationWorkflowObserver {
           name: briefArtifactParsed.workingUniverseTitle || concept.title,
           genre: briefArtifactParsed.genre || concept.genre || preparedData.genre,
           tone: briefArtifactParsed.tone || concept.tone || preparedData.tone,
-          targetAudience: concept.targetAudience || preparedData.targetAudience,
+          targetAudience: concept.targetAudience ?? preparedData.targetAudience ?? null,
           contentBoundaries: concept.contentBoundaries,
           idempotencyKey: runIdempotencyKey,
         };
@@ -1290,8 +1354,13 @@ export class CreationWorkflowObserver {
     const firstItem = roadmapItems.find((item) => item.sequence === 1) ?? roadmapItems[0] ?? null;
 
     const idempotencyKey = `creation:${session.id}:ep1:${arc.id}:v${arc.currentVersion}`;
-    const format = session.briefSummary.requestedFormat;
-    const durationMinutes = session.briefSummary.requestedDurationMinutes;
+    const explicitFormat =
+      arc.autoGenerationConfig.defaultFormat ?? session.briefSummary.requestedFormat;
+    const explicitDuration = session.briefSummary.requestedDurationMinutes;
+    const format: OutputFormat = explicitFormat ?? PROVISIONAL_SYSTEM_EPISODE_FORMAT;
+    const durationMinutes = explicitDuration ?? PROVISIONAL_SYSTEM_EPISODE_DURATION_MINUTES;
+    const usingProvisionalFormat = !explicitFormat;
+    const usingProvisionalDuration = explicitDuration === null;
 
     const created = await this.deps.uow.runInTransaction(async (tx) => {
       const freshSession = await tx.creationSessions.findById(session.id);
@@ -1356,6 +1425,8 @@ export class CreationWorkflowObserver {
           narrationWordsPerMinute: 145,
           format,
           outputFormat: format,
+          provisionalSystemFormatUsed: usingProvisionalFormat,
+          provisionalSystemDurationUsed: usingProvisionalDuration,
           prompt: episodePrompt,
           focusCharacterIds: firstItem?.focusCharacterIds ?? [],
           ...(firstItem?.endingType ? { endingPreference: firstItem.endingType } : {}),
@@ -1394,7 +1465,7 @@ export class CreationWorkflowObserver {
         sessionId: freshSession.id,
         role: "assistant",
         messageType: "status",
-        content: `Story Arc approved! Now automatically generating Episode 1 (**${episode.title}**, ${durationMinutes} min ${format.replace("_", " ")})...`,
+        content: `Story Arc approved! Now automatically generating Episode 1 (**${episode.title}**, ${durationMinutes} min ${format.replace(/_/g, " ")}${usingProvisionalFormat ? " — provisional draft format since none was locked; switch formats anytime" : ""})...`,
         structuredPayload: {
           generationRunId: epRun.id,
           episodeId: episode.id,
@@ -1706,21 +1777,35 @@ interface TurnGraphState {
   recentMessages: CreationMessageEntity[];
   decisions: CreationDecisionEntity[];
   latestAuthorization: UniverseCreationAuthorizationEntity | null;
+  contextPackage: CreativeContextPackage | null;
+  updatedSummary: ConversationSummary | null;
+  updatedPreferences: CreatorPreference[];
   intentResult: z.infer<typeof intentClassifierOutputSchema> | null;
   assessment: CreativeStateAssessment | null;
   lastConceptReadiness: ConceptReadinessEvaluation | null;
+  creativeStrategy: CreativeStrategy | null;
+  impactOutcome: ChangeImpactAnalysisOutcome | null;
   actionDecision: TurnActionDecision | null;
+  validationLoops: number;
+  planValidationPassed: boolean;
+  validationIssues: string[];
   executionOutcome: TurnExecutionOutcome | null;
   doneMessage: string | null;
 }
 
 /**
- * Executes conversational turns in Story Creation Studio via a bounded 6-node LangGraph StateGraph
- * checkpointed to PostgreSQL, delegating heavy generation & canonical mutations to existing workflows.
+ * Executes conversational turns in Story Creation Studio via an adaptive, conditionally-routed
+ * LangGraph StateGraph checkpointed to PostgreSQL, delegating heavy generation & canonical mutations
+ * to dedicated workflows and preserving approval gates.
  */
 export class CreativeDirectorOrchestrator {
   private readonly sessionService: CreationSessionService;
   private readonly workflowObserver: CreationWorkflowObserver;
+  private readonly contextBuilder: CreativeContextBuilder;
+  private readonly strategist: CreativeStrategist;
+  private readonly impactAnalyzer: ChangeImpactAnalyzer;
+  private readonly explainer: StoryExplanationEngine;
+  private readonly arcDirector: ArcIntelligenceDirector;
 
   constructor(
     private readonly deps: {
@@ -1730,14 +1815,80 @@ export class CreativeDirectorOrchestrator {
       checkpointer: PostgresSaver;
       queues: CreationWorkflowQueues;
       logger: AppLogger;
+      arcExecutor?: ArcWorkflowExecutor;
     },
   ) {
     this.sessionService = new CreationSessionService(deps.uow);
     this.workflowObserver = new CreationWorkflowObserver(deps);
+    this.contextBuilder = new CreativeContextBuilder(deps.chatModel);
+    this.strategist = new CreativeStrategist(deps.chatModel);
+    this.impactAnalyzer = new ChangeImpactAnalyzer(deps.chatModel);
+    this.explainer = new StoryExplanationEngine(deps.chatModel);
+    const arcExec =
+      deps.arcExecutor ??
+      new ArcWorkflowExecutor({
+        chatModel: deps.chatModel,
+        repos: deps.repos,
+        uow: deps.uow,
+        checkpointer: deps.checkpointer,
+        logger: deps.logger,
+      });
+    this.arcDirector = new ArcIntelligenceDirector(arcExec);
   }
 
   getObserver(): CreationWorkflowObserver {
     return this.workflowObserver;
+  }
+
+  async executeApprovedChangePlanById(params: {
+    sessionId: string;
+    userId: string;
+    planId: string;
+  }): Promise<{ status: string; planId: string }> {
+    const session = await this.deps.repos.creationSessions.findById(params.sessionId);
+    if (!session || session.userId !== params.userId) {
+      throw new UnrecoverableError("Creation session missing or unauthorized.");
+    }
+    const plan = this.deps.repos.storyChangePlans
+      ? await this.deps.repos.storyChangePlans.findById(params.planId)
+      : null;
+    if (!plan || plan.sessionId !== session.id) {
+      throw new UnrecoverableError(`Change plan ${params.planId} not found.`);
+    }
+    if (plan.status === "executed" || plan.status === "rejected") {
+      return { status: plan.status, planId: plan.id };
+    }
+
+    const built = await this.contextBuilder.buildContextPackage(this.deps.repos, {
+      session,
+      latestUserMessageText: plan.summary,
+      profile: "revision_and_impact",
+      refreshSummaryIfNeeded: false,
+    });
+    const latestArtifacts = await this.deps.repos.creationArtifacts.listLatestBySession(session.id);
+
+    const outcome = await this.executePendingChangePlanFromChat({
+      session,
+      userId: params.userId,
+      messageId: plan.approvedMessageId ?? plan.sourceMessageId ?? randomUUID(),
+      userText: plan.summary,
+      pendingPlan: plan,
+      contextPackage: built.context,
+      latestArtifacts,
+    });
+
+    if (!outcome.alreadyPersistedByService) {
+      await this.persistTurnOutcome({
+        sessionId: session.id,
+        userId: params.userId,
+        messageId: plan.approvedMessageId ?? plan.sourceMessageId ?? plan.id,
+        existingDecisions: built.context.decisions.all,
+        stage: session.stage,
+        outcome,
+      });
+    }
+
+    return { status: "executed", planId: plan.id };
   }
 
   async processTurn(payload: {
@@ -1775,6 +1926,18 @@ export class CreativeDirectorOrchestrator {
         reducer: (_p, n) => n,
         default: () => null,
       }),
+      contextPackage: Annotation<CreativeContextPackage | null>({
+        reducer: (_p, n) => n,
+        default: () => null,
+      }),
+      updatedSummary: Annotation<ConversationSummary | null>({
+        reducer: (_p, n) => n,
+        default: () => null,
+      }),
+      updatedPreferences: Annotation<CreatorPreference[]>({
+        reducer: (_p, n) => n,
+        default: () => [],
+      }),
       intentResult: Annotation<z.infer<typeof intentClassifierOutputSchema> | null>({
         reducer: (_p, n) => n,
         default: () => null,
@@ -1787,10 +1950,21 @@ export class CreativeDirectorOrchestrator {
         reducer: (_p, n) => n,
         default: () => null,
       }),
+      creativeStrategy: Annotation<CreativeStrategy | null>({
+        reducer: (_p, n) => n,
+        default: () => null,
+      }),
+      impactOutcome: Annotation<ChangeImpactAnalysisOutcome | null>({
+        reducer: (_p, n) => n,
+        default: () => null,
+      }),
       actionDecision: Annotation<TurnActionDecision | null>({
         reducer: (_p, n) => n,
         default: () => null,
       }),
+      validationLoops: Annotation<number>({ reducer: (_p, n) => n, default: () => 0 }),
+      planValidationPassed: Annotation<boolean>({ reducer: (_p, n) => n, default: () => true }),
+      validationIssues: Annotation<string[]>({ reducer: (_p, n) => n, default: () => [] }),
       executionOutcome: Annotation<TurnExecutionOutcome | null>({
         reducer: (_p, n) => n,
         default: () => null,
@@ -1802,53 +1976,55 @@ export class CreativeDirectorOrchestrator {
     });
 
     const graph = new StateGraph(TurnAnnotation)
-      .addNode("loadBoundedContext", async (state: TurnGraphState) => {
-        const [session, message, latestArtifacts, recentMessages, decisions, latestAuthorization] =
-          await Promise.all([
-            this.deps.repos.creationSessions.findById(state.sessionId),
-            this.deps.repos.creationMessages.findById(state.messageId),
-            this.deps.repos.creationArtifacts.listLatestBySession(state.sessionId),
-            this.deps.repos.creationMessages.listBySession(state.sessionId, {
-              limit: 12,
-              order: "desc",
-            }),
-            this.deps.repos.creationDecisions
-              ? this.deps.repos.creationDecisions.listBySession(state.sessionId)
-              : Promise.resolve([]),
-            this.deps.repos.universeAuthorizations
-              ? this.deps.repos.universeAuthorizations.findLatestBySession(state.sessionId)
-              : Promise.resolve(null),
-          ]);
+      .addNode("loadStoryContext", async (state: TurnGraphState) => {
+        const [session, message, latestAuthorization] = await Promise.all([
+          this.deps.repos.creationSessions.findById(state.sessionId),
+          this.deps.repos.creationMessages.findById(state.messageId),
+          this.deps.repos.universeAuthorizations
+            ? this.deps.repos.universeAuthorizations.findLatestBySession(state.sessionId)
+            : Promise.resolve(null),
+        ]);
         if (!session || session.userId !== state.userId) {
           throw new UnrecoverableError("Creation session missing or unauthorized.");
         }
-        const orderedMessages = [...recentMessages].reverse();
-        const alreadyProcessed = orderedMessages.some(
+        const userText = message?.content ?? "";
+        const built = await this.contextBuilder.buildContextPackage(this.deps.repos, {
+          session,
+          latestUserMessageText: userText,
+          profile: "general_turn",
+          refreshSummaryIfNeeded: true,
+        });
+        const recentMessages = built.context.recentMessages;
+        const alreadyProcessed = recentMessages.some(
           (m) =>
             m.role === "assistant" &&
             m.structuredPayload !== null &&
             m.structuredPayload["inReplyToMessageId"] === state.messageId,
         );
+        const latestArtifacts = await this.deps.repos.creationArtifacts.listLatestBySession(
+          state.sessionId,
+        );
         const activeArtifact =
-          latestArtifacts.find((a) => a.id === session.activeArtifactId) ??
+          built.context.activeArtifact ??
           latestArtifacts.find((a) => a.status !== "superseded") ??
           null;
 
         return {
           session,
-          userText: message?.content ?? "",
+          userText,
           alreadyProcessed,
           activeArtifact,
           latestArtifacts,
-          recentMessages: orderedMessages,
-          decisions,
+          recentMessages,
+          decisions: built.context.decisions.all,
           latestAuthorization,
+          contextPackage: built.context,
+          updatedSummary: built.updatedSummary,
+          updatedPreferences: built.updatedPreferences,
         };
       })
-      .addNode("understandUserIntent", async (state: TurnGraphState) => {
-        if (state.alreadyProcessed) {
-          return {};
-        }
+      .addNode("understandConversation", async (state: TurnGraphState) => {
+        if (state.alreadyProcessed) return {};
         const session = state.session;
         if (!session) {
           throw new UnrecoverableError("Session not loaded before intent understanding.");
@@ -1858,14 +2034,25 @@ export class CreativeDirectorOrchestrator {
           activeArtifact: state.activeArtifact,
           recentMessages: state.recentMessages,
           decisions: state.decisions,
+          contextPackage: state.contextPackage,
           userText: state.userText,
         });
         return { intentResult: classified };
       })
-      .addNode("assessCreativeState", async (state: TurnGraphState) => {
-        if (state.alreadyProcessed) {
+      .addNode("updateCreativeMemory", (state: TurnGraphState) => {
+        if (state.alreadyProcessed || !state.session) return {};
+        // Hypotheticals and pure explanation queries must never inject canonical decision mutations.
+        if (
+          state.intentResult?.intent === "hypothetical_what_if" ||
+          state.intentResult?.intent === "ask_explanation" ||
+          state.intentResult?.intent === "request_explanation"
+        ) {
           return {};
         }
+        return {};
+      })
+      .addNode("analyzeCreativeState", async (state: TurnGraphState) => {
+        if (state.alreadyProcessed) return {};
         const session = state.session;
         const intentResult = state.intentResult;
         if (!session || !intentResult) {
@@ -1880,34 +2067,90 @@ export class CreativeDirectorOrchestrator {
           intentResult,
           userText: state.userText,
         });
-        return {
-          assessment,
-          lastConceptReadiness: readinessEvaluation,
-        };
-      })
-      .addNode("decideCreativeAction", (state: TurnGraphState) => {
-        if (state.alreadyProcessed) {
-          return {};
-        }
-        const session = state.session;
-        const intentResult = state.intentResult;
-        if (!session || !intentResult) {
-          throw new UnrecoverableError("Context missing before creative action decision.");
-        }
         const actionDecision = this.decideNextDirectorAction({
           session,
           activeArtifact: state.activeArtifact,
           intentResult,
-          assessment: state.assessment,
-          readinessEvaluation: state.lastConceptReadiness,
+          assessment,
+          readinessEvaluation,
+          contextPackage: state.contextPackage,
           userText: state.userText,
         });
-        return { actionDecision };
+        return {
+          assessment,
+          lastConceptReadiness: readinessEvaluation,
+          actionDecision,
+        };
       })
-      .addNode("executeDirectorAction", async (state: TurnGraphState) => {
-        if (state.alreadyProcessed) {
+      .addNode("developCreativeStrategy", async (state: TurnGraphState) => {
+        if (state.alreadyProcessed || !state.contextPackage || !state.actionDecision) {
           return {};
         }
+        const action = state.actionDecision.action;
+        const strategy = await this.strategist.developStrategy({
+          context: state.contextPackage,
+          latestUserMessage: state.userText,
+          focusArea:
+            state.actionDecision.targetSection ??
+            state.intentResult?.targetSection ??
+            state.session?.stage ??
+            action,
+          requestAlternatives:
+            action === "propose_alternatives" || action === "explore_alternatives",
+        });
+        return { creativeStrategy: strategy };
+      })
+      .addNode("planStoryChanges", async (state: TurnGraphState) => {
+        if (
+          state.alreadyProcessed ||
+          !state.contextPackage ||
+          !state.actionDecision ||
+          !state.session
+        ) {
+          return {};
+        }
+        const targetType =
+          state.actionDecision.targetArtifactType ??
+          state.activeArtifact?.artifactType ??
+          "story_concept";
+        const impactOutcome = await this.impactAnalyzer.analyzeChangeImpact({
+          context: state.contextPackage,
+          requestedChangeText: state.userText,
+          targetArtifactType: targetType,
+          targetSection: state.actionDecision.targetSection,
+          isHypothetical: state.intentResult?.intent === "hypothetical_what_if",
+          hasExplicitExecutionIntent: !isHypotheticalWhatIfText(state.userText),
+        });
+        return {
+          impactOutcome,
+          validationLoops: state.validationLoops + 1,
+        };
+      })
+      .addNode("validateCreativePlan", (state: TurnGraphState) => {
+        if (state.alreadyProcessed || !state.impactOutcome) {
+          return { planValidationPassed: true, validationIssues: [] };
+        }
+        const artifactsByType: Partial<Record<CreationArtifactType, Record<string, unknown>>> = {};
+        for (const art of state.latestArtifacts) {
+          if (!artifactsByType[art.artifactType]) {
+            artifactsByType[art.artifactType] = art.content;
+          }
+        }
+        const consistency = validatePostChangeConsistency({ artifactsByType });
+        const blockingErrors = consistency.issues
+          .filter((i) => i.severity === "error")
+          .map((i) => i.message);
+        const allIssues = [
+          ...blockingErrors,
+          ...state.impactOutcome.decisionViolations,
+        ];
+        return {
+          planValidationPassed: allIssues.length === 0,
+          validationIssues: allIssues,
+        };
+      })
+      .addNode("executeDirectorAction", async (state: TurnGraphState) => {
+        if (state.alreadyProcessed) return {};
         const session = state.session;
         const intentResult = state.intentResult;
         const actionDecision = state.actionDecision;
@@ -1923,6 +2166,9 @@ export class CreativeDirectorOrchestrator {
           latestArtifacts: state.latestArtifacts,
           recentMessages: state.recentMessages,
           decisions: state.decisions,
+          contextPackage: state.contextPackage,
+          creativeStrategy: state.creativeStrategy,
+          impactOutcome: state.impactOutcome,
           intentResult,
           assessment: state.assessment,
           readinessEvaluation: state.lastConceptReadiness,
@@ -1930,7 +2176,30 @@ export class CreativeDirectorOrchestrator {
         });
         return { executionOutcome };
       })
-      .addNode("persistAndRespond", async (state: TurnGraphState) => {
+      .addNode("explainAndRespond", (state: TurnGraphState) => {
+        if (state.alreadyProcessed || !state.executionOutcome || !state.session) {
+          return {};
+        }
+        const baseCreativeState =
+          state.executionOutcome.nextCreativeState ??
+          state.session.creativeState ??
+          sessionCreativeStateSchema.parse({});
+        const mergedCreativeState = sessionCreativeStateSchema.parse({
+          ...baseCreativeState,
+          ...(state.updatedSummary ? { conversationSummary: state.updatedSummary } : {}),
+          ...(state.updatedPreferences.length > 0
+            ? { creatorPreferences: state.updatedPreferences }
+            : {}),
+          ...(state.creativeStrategy ? { lastStrategy: state.creativeStrategy } : {}),
+        });
+        return {
+          executionOutcome: {
+            ...state.executionOutcome,
+            nextCreativeState: mergedCreativeState,
+          },
+        };
+      })
+      .addNode("persistAndLearn", async (state: TurnGraphState) => {
         if (state.alreadyProcessed) {
           return { doneMessage: "Turn already processed (idempotent replay)." };
         }
@@ -1944,18 +2213,77 @@ export class CreativeDirectorOrchestrator {
             sessionId: session.id,
             userId: state.userId,
             messageId: state.messageId,
+            existingDecisions: state.decisions,
+            stage: session.stage,
             outcome,
+          });
+        } else if (state.updatedSummary || state.updatedPreferences.length > 0) {
+          await this.deps.uow.runInTransaction(async (tx) => {
+            const fresh = await tx.creationSessions.findById(session.id);
+            if (!fresh) return;
+            const prevState = fresh.creativeState ?? sessionCreativeStateSchema.parse({});
+            await tx.creationSessions.update(
+              fresh.id,
+              {
+                creativeState: sessionCreativeStateSchema.parse({
+                  ...prevState,
+                  ...(state.updatedSummary ? { conversationSummary: state.updatedSummary } : {}),
+                  ...(state.updatedPreferences.length > 0
+                    ? { creatorPreferences: state.updatedPreferences }
+                    : {}),
+                }),
+              },
+              fresh.version,
+            );
           });
         }
         return { doneMessage: outcome.doneMessage };
       })
-      .addEdge(START, "loadBoundedContext")
-      .addEdge("loadBoundedContext", "understandUserIntent")
-      .addEdge("understandUserIntent", "assessCreativeState")
-      .addEdge("assessCreativeState", "decideCreativeAction")
-      .addEdge("decideCreativeAction", "executeDirectorAction")
-      .addEdge("executeDirectorAction", "persistAndRespond")
-      .addEdge("persistAndRespond", END)
+      .addEdge(START, "loadStoryContext")
+      .addConditionalEdges("loadStoryContext", (state: TurnGraphState) =>
+        state.alreadyProcessed ? "persistAndLearn" : "understandConversation",
+      )
+      .addEdge("understandConversation", "updateCreativeMemory")
+      .addEdge("updateCreativeMemory", "analyzeCreativeState")
+      .addConditionalEdges("analyzeCreativeState", (state: TurnGraphState) => {
+        const action = state.actionDecision?.action;
+        if (
+          action === "critique_concept" ||
+          action === "propose_alternatives" ||
+          action === "explore_hypothetical"
+        ) {
+          return "developCreativeStrategy";
+        }
+        if (
+          action === "analyze_change_impact" ||
+          action === "propose_change_plan" ||
+          action === "restructure_arc" ||
+          action === "revise_active_artifact" ||
+          (action === "revise_concept" &&
+            Boolean(
+              state.contextPackage?.artifactsByType.world_foundation ||
+                state.contextPackage?.artifactsByType.story_arc,
+            ))
+        ) {
+          return "planStoryChanges";
+        }
+        return "executeDirectorAction";
+      })
+      .addEdge("developCreativeStrategy", "executeDirectorAction")
+      .addEdge("planStoryChanges", "validateCreativePlan")
+      .addConditionalEdges("validateCreativePlan", (state: TurnGraphState) => {
+        if (
+          !state.planValidationPassed &&
+          state.validationLoops < 2 &&
+          state.impactOutcome?.executionMode === "immediate_single_turn"
+        ) {
+          return "planStoryChanges";
+        }
+        return "executeDirectorAction";
+      })
+      .addEdge("executeDirectorAction", "explainAndRespond")
+      .addEdge("explainAndRespond", "persistAndLearn")
+      .addEdge("persistAndLearn", END)
       .compile({ checkpointer: this.deps.checkpointer });
 
     await graph.invoke(
@@ -1964,10 +2292,18 @@ export class CreativeDirectorOrchestrator {
         userId: payload.userId,
         messageId: payload.messageId,
         alreadyProcessed: false,
+        contextPackage: null,
+        updatedSummary: null,
+        updatedPreferences: [],
         intentResult: null,
         assessment: null,
         lastConceptReadiness: null,
+        creativeStrategy: null,
+        impactOutcome: null,
         actionDecision: null,
+        validationLoops: 0,
+        planValidationPassed: true,
+        validationIssues: [],
         executionOutcome: null,
         doneMessage: null,
       },
@@ -1990,9 +2326,11 @@ export class CreativeDirectorOrchestrator {
     activeArtifact: CreationArtifactEntity | null;
     recentMessages: CreationMessageEntity[];
     decisions: CreationDecisionEntity[];
+    contextPackage?: CreativeContextPackage | null;
     userText: string;
   }): Promise<z.infer<typeof intentClassifierOutputSchema>> {
-    const { session, activeArtifact, recentMessages, decisions, userText: text } = params;
+    const { session, activeArtifact, recentMessages, decisions, contextPackage, userText: text } =
+      params;
     const localRejected = extractRejectedIdeaPhrases(text);
 
     const goBackTarget = detectGoBackTargetStage(text);
@@ -2034,6 +2372,82 @@ export class CreativeDirectorOrchestrator {
       };
     }
     if (
+      session.stage === "arc_review" &&
+      session.creativeState?.pendingArcApprovalFormatPrompt
+    ) {
+      if (isPendingFormatCancelText(text)) {
+        return {
+          intent: "ask_question",
+          confidence: 0.99,
+          delegatedDimensions: [],
+          rejectedSignals: localRejected,
+          summaryForUser: "Pausing Story Arc approval format selection.",
+        };
+      }
+      if (resolveFormatSelectionReply(text) !== null) {
+        return {
+          intent: "approve",
+          confidence: 0.99,
+          targetArtifactType: "story_arc",
+          delegatedDimensions: [],
+          rejectedSignals: localRejected,
+          summaryForUser: "Selecting episode format and approving Story Arc.",
+        };
+      }
+    }
+    if (
+      (session.stage === "story_director" || session.stage === "completed") &&
+      session.creativeState?.pendingEpisodeFormatPrompt &&
+      (resolveFormatSelectionReply(text) !== null || isPendingFormatCancelText(text))
+    ) {
+      return {
+        intent: "provide_idea",
+        confidence: 0.99,
+        delegatedDimensions: [],
+        rejectedSignals: localRejected,
+        summaryForUser: "Resolving episode format selection for Story Director episode.",
+      };
+    }
+    if (contextPackage?.pendingChangePlan?.status === "proposed") {
+      if (isExplicitPlanApprovalText(text)) {
+        return {
+          intent: "approve_change_plan",
+          confidence: 0.99,
+          delegatedDimensions: [],
+          rejectedSignals: localRejected,
+          summaryForUser: `Approving pending change plan "${contextPackage.pendingChangePlan.title}".`,
+        };
+      }
+      if (isExplicitPlanRejectionText(text)) {
+        return {
+          intent: "reject_change_plan",
+          confidence: 0.99,
+          delegatedDimensions: [],
+          rejectedSignals: localRejected,
+          summaryForUser: `Setting aside pending change plan "${contextPackage.pendingChangePlan.title}".`,
+        };
+      }
+    }
+    if (isHypotheticalWhatIfText(text)) {
+      return {
+        intent: "hypothetical_what_if",
+        confidence: 0.96,
+        delegatedDimensions: [],
+        rejectedSignals: localRejected,
+        summaryForUser: "Exploring hypothetical story direction without modifying canon.",
+      };
+    }
+    if (isArcRestructureRequestText(text, session.stage)) {
+      return {
+        intent: "restructure_arc",
+        confidence: 0.95,
+        targetArtifactType: "story_arc",
+        delegatedDimensions: [],
+        rejectedSignals: localRejected,
+        summaryForUser: "Analyzing structural story arc restructuring request.",
+      };
+    }
+    if (
       session.stage === "universe_creation_confirmation" &&
       isExplicitUniverseAuthorizationText(text) &&
       !hasObjectionOrQuestionMarkers(text)
@@ -2059,6 +2473,14 @@ export class CreativeDirectorOrchestrator {
           mode: session.mode,
           activeArtifactType: activeArtifact?.artifactType ?? null,
           briefSummary: session.briefSummary,
+          conversationSummary: contextPackage?.conversationSummary ?? null,
+          pendingChangePlan: contextPackage?.pendingChangePlan
+            ? {
+                id: contextPackage.pendingChangePlan.id,
+                title: contextPackage.pendingChangePlan.title,
+                status: contextPackage.pendingChangePlan.status,
+              }
+            : null,
           creativeDecisions: summarizeDecisionsForPrompt(decisions),
           recentMessages: recentMessages.slice(-6).map((m) => ({
             role: m.role,
@@ -2072,8 +2494,17 @@ export class CreativeDirectorOrchestrator {
         temperature: 0.1,
       });
     } catch {
+      const hasChangeOrRejection =
+        localRejected.length > 0 ||
+        detectRejectedFormatsFromText(text).length > 0 ||
+        hasExplicitChangeMarkers(text);
       classified = {
-        intent: session.stage === "idea_capture" ? "provide_idea" : "ask_question",
+        intent:
+          session.stage === "idea_capture"
+            ? "provide_idea"
+            : hasChangeOrRejection
+              ? "request_change"
+              : "ask_question",
         confidence: 0.5,
         delegatedDimensions: [],
         rejectedSignals: localRejected,
@@ -2359,9 +2790,18 @@ export class CreativeDirectorOrchestrator {
     intentResult: z.infer<typeof intentClassifierOutputSchema>;
     assessment: CreativeStateAssessment | null;
     readinessEvaluation: ConceptReadinessEvaluation | null;
+    contextPackage?: CreativeContextPackage | null;
     userText: string;
   }): TurnActionDecision {
-    const { session, activeArtifact, intentResult, assessment, readinessEvaluation, userText } = params;
+    const {
+      session,
+      activeArtifact,
+      intentResult,
+      assessment,
+      readinessEvaluation,
+      contextPackage,
+      userText,
+    } = params;
     const intent = intentResult.intent;
 
     if (intent === "pause") {
@@ -2378,7 +2818,57 @@ export class CreativeDirectorOrchestrator {
       };
     }
 
+    if (intent === "hypothetical_what_if") {
+      return {
+        action: "explore_hypothetical",
+        reason: "Exploring hypothetical story question without mutating canonical state.",
+        ...(activeArtifact ? { targetArtifactType: activeArtifact.artifactType } : {}),
+        ...(intentResult.targetSection ? { targetSection: intentResult.targetSection } : {}),
+      };
+    }
+    if (intent === "request_critique") {
+      return {
+        action: "critique_concept",
+        reason: "Providing critical story evaluation, recommendations, and trade-offs.",
+        ...(activeArtifact ? { targetArtifactType: activeArtifact.artifactType } : {}),
+      };
+    }
+    if (intent === "ask_explanation") {
+      return {
+        action: "explain_story",
+        reason: "Explaining established canon and creative decisions in natural language.",
+        ...(activeArtifact ? { targetArtifactType: activeArtifact.artifactType } : {}),
+      };
+    }
+    if (
+      (intent === "approve_change_plan" || intent === "reject_change_plan") &&
+      contextPackage?.pendingChangePlan
+    ) {
+      return {
+        action: "propose_change_plan",
+        reason:
+          intent === "approve_change_plan"
+            ? "Executing creator-approved StoryChangePlan."
+            : "Rejecting pending StoryChangePlan.",
+        ...(activeArtifact ? { targetArtifactType: activeArtifact.artifactType } : {}),
+      };
+    }
+    if (intent === "restructure_arc") {
+      return {
+        action: "restructure_arc",
+        reason: "Analyzing and proposing structural story arc redesign.",
+        targetArtifactType: "story_arc",
+        ...(intentResult.targetSection ? { targetSection: intentResult.targetSection } : {}),
+      };
+    }
+
     if (session.stage === "idea_capture") {
+      if (intent === "request_alternatives" || intent === "explore_alternatives") {
+        return {
+          action: "propose_alternatives",
+          reason: "Presenting genuinely distinct opening story directions for creator choice.",
+        };
+      }
       return {
         action:
           assessment?.recommendedAction === "ask_question" ? "ask_question" : "develop_concept",
@@ -2532,6 +3022,9 @@ export class CreativeDirectorOrchestrator {
     latestArtifacts: CreationArtifactEntity[];
     recentMessages: CreationMessageEntity[];
     decisions: CreationDecisionEntity[];
+    contextPackage?: CreativeContextPackage | null;
+    creativeStrategy?: CreativeStrategy | null;
+    impactOutcome?: ChangeImpactAnalysisOutcome | null;
     intentResult: z.infer<typeof intentClassifierOutputSchema>;
     assessment: CreativeStateAssessment | null;
     readinessEvaluation: ConceptReadinessEvaluation | null;
@@ -2546,11 +3039,81 @@ export class CreativeDirectorOrchestrator {
       latestArtifacts,
       recentMessages,
       decisions,
+      contextPackage = null,
+      creativeStrategy = null,
+      impactOutcome = null,
       intentResult,
       assessment,
       readinessEvaluation,
       actionDecision,
     } = params;
+
+    if (
+      session.stage === "arc_review" &&
+      session.creativeState?.pendingArcApprovalFormatPrompt &&
+      isPendingFormatCancelText(userText)
+    ) {
+      const cancelMsg =
+        "Paused Story Arc approval for now. Let me know what you'd like to adjust or when you're ready to choose an episode format and approve.";
+      await this.deps.uow.runInTransaction(async (tx) => {
+        const fresh = await tx.creationSessions.findById(session.id);
+        if (!fresh) return;
+        const prevState = sessionCreativeStateSchema.parse(fresh.creativeState ?? {});
+        await tx.creationSessions.update(
+          fresh.id,
+          {
+            creativeState: {
+              ...prevState,
+              pendingArcApprovalFormatPrompt: null,
+            },
+          },
+          fresh.version,
+        );
+        await tx.creationMessages.create({
+          sessionId: fresh.id,
+          role: "assistant",
+          messageType: "text",
+          content: cancelMsg,
+          structuredPayload: { inReplyToMessageId: messageId },
+        });
+      });
+      return {
+        doneMessage: cancelMsg,
+        messageType: "text",
+        alreadyPersistedByService: true,
+        decisionUpdates: [],
+        createdArtifacts: [],
+        analyticsEvents: [],
+      };
+    }
+
+    if (intentResult.intent === "approve_change_plan" && contextPackage?.pendingChangePlan) {
+      return this.executePendingChangePlanFromChat({
+        session,
+        userId,
+        messageId,
+        userText,
+        pendingPlan: contextPackage.pendingChangePlan,
+        contextPackage,
+        latestArtifacts,
+      });
+    }
+    if (intentResult.intent === "reject_change_plan" && contextPackage?.pendingChangePlan) {
+      await this.sessionService.rejectChangePlan(
+        userId,
+        session.id,
+        contextPackage.pendingChangePlan.id,
+        { feedback: userText },
+      );
+      return {
+        doneMessage: "Change plan cancelled.",
+        messageType: "text",
+        alreadyPersistedByService: true,
+        decisionUpdates: [],
+        createdArtifacts: [],
+        analyticsEvents: [],
+      };
+    }
 
     switch (actionDecision.action) {
       case "pause": {
@@ -2581,6 +3144,246 @@ export class CreativeDirectorOrchestrator {
         return {
           doneMessage: message,
           messageType: "review_prompt",
+          alreadyPersistedByService: true,
+          decisionUpdates: [],
+          createdArtifacts: [],
+          analyticsEvents: [],
+        };
+      }
+      case "critique_concept":
+      case "propose_alternatives":
+      case "explore_hypothetical": {
+        const strategy =
+          creativeStrategy ??
+          (contextPackage
+            ? await this.strategist.developStrategy({
+                context: contextPackage,
+                latestUserMessage: userText,
+                focusArea: actionDecision.targetSection ?? session.stage,
+                requestAlternatives: actionDecision.action === "propose_alternatives",
+              })
+            : null);
+        const parts: string[] = [];
+        if (actionDecision.action === "explore_hypothetical") {
+          parts.push(
+            "**Exploring Hypothetically (No Canon Changed Yet):** Treating this as a \"what-if\" exploration rather than an approved change.",
+          );
+        }
+        if (strategy?.critiqueNotes.length) {
+          const noteLines = strategy.critiqueNotes.map(
+            (n) => `- **${n.dimension}** (${n.strengthOrGap}): ${n.observation}`,
+          );
+          parts.push(noteLines.join("\n"));
+        }
+        if (strategy?.primaryRecommendation) {
+          parts.push(`**Director Recommendation:** ${strategy.primaryRecommendation}`);
+          if (strategy.recommendationReasoning) {
+            parts.push(`**Why This Helps:** ${strategy.recommendationReasoning}`);
+          }
+        }
+        if (strategy?.tradeoffs.length) {
+          parts.push(`**Trade-offs:** ${strategy.tradeoffs.join("; ")}`);
+        }
+        if (strategy?.alternatives.length) {
+          const altLines = strategy.alternatives.map(
+            (alt, i) =>
+              `${i + 1}. **${alt.title}** — ${alt.description} *(Effect: ${alt.narrativeEffect}${alt.tradeoffs.length ? `; Trade-off: ${alt.tradeoffs[0]}` : ""})*`,
+          );
+          parts.push(`**Distinct Creative Directions:**\n${altLines.join("\n")}`);
+        }
+        if (strategy?.purposefulQuestion) {
+          parts.push(strategy.purposefulQuestion);
+        }
+        if (actionDecision.action === "explore_hypothetical") {
+          parts.push(
+            "If you want me to analyze full downstream dependencies and draft a formal Change Plan to apply this, just say so.",
+          );
+        }
+        return {
+          doneMessage:
+            parts.join("\n\n") ||
+            "Let's explore how to sharpen the dramatic tension and stakes before locking this direction.",
+          messageType: strategy?.purposefulQuestion ? "question" : "text",
+          structuredPayload: {
+            ...(strategy ? { creativeStrategy: strategy } : {}),
+            hypotheticalOnly: actionDecision.action === "explore_hypothetical",
+          },
+          alreadyPersistedByService: false,
+          decisionUpdates: [],
+          createdArtifacts: [],
+          analyticsEvents: [
+            {
+              eventName: "strategy_proposed",
+              stage: session.stage,
+              ...(activeArtifact ? { artifactType: activeArtifact.artifactType } : {}),
+              metadata: { mode: actionDecision.action },
+            },
+          ],
+        };
+      }
+      case "explain_story": {
+        if (!contextPackage) {
+          const msg = await this.handleContextualQuestion(
+            session,
+            activeArtifact,
+            recentMessages,
+            userText,
+            messageId,
+          );
+          return {
+            doneMessage: msg,
+            messageType: "text",
+            alreadyPersistedByService: true,
+            decisionUpdates: [],
+            createdArtifacts: [],
+            analyticsEvents: [],
+          };
+        }
+        const explanation = await this.explainer.explainStory({
+          context: contextPackage,
+          questionText: userText,
+        });
+        const sections = [explanation.explanation];
+        if (explanation.establishedFacts.length > 0) {
+          sections.push(
+            `**Established Canon Facts:**\n${explanation.establishedFacts.map((f) => `- ${f}`).join("\n")}`,
+          );
+        }
+        if (explanation.proposedOrUnconfirmedIdeas.length > 0) {
+          sections.push(
+            `**Proposed / Unconfirmed Ideas (Not Yet Canon):**\n${explanation.proposedOrUnconfirmedIdeas.map((p) => `- ${p}`).join("\n")}`,
+          );
+        }
+        return {
+          doneMessage: sections.join("\n\n"),
+          messageType: "text",
+          structuredPayload: { storyExplanation: explanation },
+          alreadyPersistedByService: false,
+          decisionUpdates: [],
+          createdArtifacts: [],
+          analyticsEvents: [
+            {
+              eventName: "story_explained",
+              stage: session.stage,
+              metadata: { topic: explanation.topic },
+            },
+          ],
+        };
+      }
+      case "restructure_arc": {
+        const currentPlan = contextPackage
+          ? this.arcDirector.extractCurrentArcPlan(contextPackage)
+          : null;
+        if (currentPlan && contextPackage) {
+          const existingEpisodes =
+            session.universeId && session.storyArcId
+              ? (
+                  await this.deps.repos.episodes.listByUniverse(session.universeId, {
+                    limit: 100,
+                    storyArcId: session.storyArcId,
+                  })
+                ).items
+              : [];
+          const proposal = this.arcDirector.buildRestructureProposal({
+            currentPlan,
+            messageText: userText,
+            existingEpisodes,
+          });
+          const planDraft = {
+            title: `Arc Restructure: ${proposal.operation.replace(/_/g, " ")} (${proposal.beforeEpisodeCount} -> ${proposal.afterEpisodeCount} episodes)`,
+            summary: proposal.summary,
+            creativeRationale: proposal.creativeReasoning,
+            tradeoffs: proposal.tradeoffs,
+            scope: "major_structural" as const,
+            status: "proposed" as const,
+            impactReport: {
+              requestedChangeSummary: userText.slice(0, 1400),
+              scope: "major_structural" as const,
+              impacts: proposal.episodeImpacts.map((imp) => ({
+                targetArtifactType: "episode_roadmap" as const,
+                targetEntityId: imp.roadmapItemId,
+                targetTitle: `Episode ${imp.sequence}: ${imp.title}`,
+                classification: imp.impactClassification,
+                reason: imp.reason,
+                preservesApprovedCanon:
+                  imp.existingStatus !== "approved" && imp.existingStatus !== "published",
+              })),
+              canonConflicts: [],
+              rejectedDirectionConflicts: [],
+              approvedEpisodeWarnings: proposal.episodeImpacts
+                .filter((e) => e.existingStatus === "approved" || e.existingStatus === "published")
+                .map((e) => `Episode ${e.sequence} ("${e.title}") is ${e.existingStatus} and will be preserved.`),
+              requiresConfirmation: true,
+            },
+            operations: [
+              {
+                stepIndex: 0,
+                operationType: "restructure_arc" as const,
+                targetArtifactType: "story_arc" as const,
+                description: proposal.summary,
+                patches: [],
+                arcRestructure: proposal,
+                executionOrder: 1,
+                executed: false,
+              },
+            ],
+          };
+          return this.createAndPresentChangePlan({
+            session,
+            userId,
+            messageId,
+            planDraft,
+            arcRestructureProposal: proposal,
+          });
+        }
+        const fallbackMsg = await this.handleContextualQuestion(
+          session,
+          activeArtifact,
+          recentMessages,
+          userText,
+          messageId,
+        );
+        return {
+          doneMessage: fallbackMsg,
+          messageType: "text",
+          alreadyPersistedByService: true,
+          decisionUpdates: [],
+          createdArtifacts: [],
+          analyticsEvents: [],
+        };
+      }
+      case "analyze_change_impact":
+      case "propose_change_plan": {
+        if (impactOutcome?.executionMode === "hypothetical_discussion_only") {
+          const msg = `Let's treat this as an open exploration first (nothing in your story canon was altered).\n\nIf you decide to make this change: ${impactOutcome.impactReport.impacts.map((i) => i.reason).join("; ") || "I can map out the exact affected artifacts before applying anything."}`;
+          return {
+            doneMessage: msg,
+            messageType: "text",
+            structuredPayload: { impactReport: impactOutcome.impactReport, hypotheticalOnly: true },
+            alreadyPersistedByService: false,
+            decisionUpdates: [],
+            createdArtifacts: [],
+            analyticsEvents: [{ eventName: "impact_analyzed", stage: session.stage }],
+          };
+        }
+        if (impactOutcome?.proposedPlanDraft) {
+          return this.createAndPresentChangePlan({
+            session,
+            userId,
+            messageId,
+            planDraft: impactOutcome.proposedPlanDraft,
+          });
+        }
+        const fallbackImpactMsg = await this.handleContextualQuestion(
+          session,
+          activeArtifact,
+          recentMessages,
+          userText,
+          messageId,
+        );
+        return {
+          doneMessage: fallbackImpactMsg,
+          messageType: "text",
           alreadyPersistedByService: true,
           decisionUpdates: [],
           createdArtifacts: [],
@@ -2831,6 +3634,17 @@ export class CreativeDirectorOrchestrator {
       case "explore_alternatives":
       case "revise_universe_brief":
       case "revise_active_artifact": {
+        if (
+          impactOutcome?.executionMode === "propose_plan_first" &&
+          impactOutcome.proposedPlanDraft
+        ) {
+          return this.createAndPresentChangePlan({
+            session,
+            userId,
+            messageId,
+            planDraft: impactOutcome.proposedPlanDraft,
+          });
+        }
         const matchedTargetArtifact = actionDecision.targetArtifactType
           ? latestArtifacts.find(
               (a) => a.artifactType === actionDecision.targetArtifactType && a.status !== "superseded",
@@ -2891,19 +3705,249 @@ export class CreativeDirectorOrchestrator {
     }
   }
 
+  private async createAndPresentChangePlan(params: {
+    session: CreationSessionEntity;
+    userId: string;
+    messageId: string;
+    planDraft: Omit<StoryChangePlan, "id" | "sessionId" | "createdAt" | "updatedAt">;
+    arcRestructureProposal?: ArcRestructureProposal;
+  }): Promise<TurnExecutionOutcome> {
+    const { session, messageId, planDraft, arcRestructureProposal } = params;
+    let savedPlanId: string | null = null;
+
+    if (this.deps.repos.storyChangePlans) {
+      const saved = await this.deps.uow.runInTransaction(async (tx) => {
+        if (!tx.storyChangePlans) return null;
+        await tx.storyChangePlans.markPendingSuperseded(session.id);
+        const created = await tx.storyChangePlans.create({
+          sessionId: session.id,
+          title: planDraft.title,
+          summary: planDraft.summary,
+          creativeRationale: planDraft.creativeRationale,
+          tradeoffs: planDraft.tradeoffs,
+          scope: planDraft.scope,
+          status: "proposed",
+          impactReport: planDraft.impactReport,
+          operations: planDraft.operations,
+          sourceMessageId: messageId,
+        });
+        const fresh = await tx.creationSessions.findById(session.id);
+        if (fresh) {
+          const prevState = fresh.creativeState ?? sessionCreativeStateSchema.parse({});
+          await tx.creationSessions.update(
+            fresh.id,
+            {
+              creativeState: sessionCreativeStateSchema.parse({
+                ...prevState,
+                activeChangePlanId: created.id,
+              }),
+            },
+            fresh.version,
+          );
+        }
+        return created;
+      });
+      savedPlanId = saved?.id ?? null;
+    }
+
+    const impactLines = planDraft.impactReport.impacts
+      .slice(0, 8)
+      .map(
+        (imp) =>
+          `- **${imp.targetTitle}** [${imp.classification.replace(/_/g, " ")}]: ${imp.reason}`,
+      );
+    const warnings = [
+      ...planDraft.impactReport.canonConflicts,
+      ...planDraft.impactReport.approvedEpisodeWarnings,
+    ];
+    const replySections = [
+      `I mapped the downstream impact before modifying any story canon:\n\n**${planDraft.title}**\n${planDraft.summary}`,
+      `**Creative Rationale:** ${planDraft.creativeRationale}`,
+      impactLines.length > 0 ? `**Affected Story Elements:**\n${impactLines.join("\n")}` : null,
+      planDraft.tradeoffs.length > 0
+        ? `**Trade-offs:** ${planDraft.tradeoffs.join("; ")}`
+        : null,
+      warnings.length > 0
+        ? `**Canon & Protected Episode Notes:** ${warnings.join(" | ")}`
+        : null,
+      `Reply **"Approve plan"** (or use **Approve Change Plan**) to execute these coordinated updates, or tell me what to adjust first.`,
+    ].filter(Boolean);
+
+    return {
+      doneMessage: replySections.join("\n\n"),
+      messageType: "review_prompt",
+      structuredPayload: {
+        changePlan: {
+          ...planDraft,
+          ...(savedPlanId ? { id: savedPlanId } : {}),
+        },
+        ...(arcRestructureProposal ? { arcRestructureProposal } : {}),
+      },
+      alreadyPersistedByService: false,
+      decisionUpdates: [],
+      createdArtifacts: [],
+      analyticsEvents: [
+        {
+          eventName: "impact_analyzed",
+          stage: session.stage,
+          metadata: { scope: planDraft.scope },
+        },
+        {
+          eventName: "change_plan_created",
+          stage: session.stage,
+          metadata: { ...(savedPlanId ? { planId: savedPlanId } : {}), scope: planDraft.scope },
+        },
+      ],
+    };
+  }
+
+  private async executePendingChangePlanFromChat(params: {
+    session: CreationSessionEntity;
+    userId: string;
+    messageId: string;
+    userText: string;
+    pendingPlan: NonNullable<CreativeContextPackage["pendingChangePlan"]>;
+    contextPackage: CreativeContextPackage;
+    latestArtifacts: CreationArtifactEntity[];
+  }): Promise<TurnExecutionOutcome> {
+    const { session, userId, messageId, userText, pendingPlan, contextPackage, latestArtifacts } =
+      params;
+
+    if (pendingPlan.status === "proposed") {
+      await this.sessionService.approveChangePlan(userId, session.id, pendingPlan.id, {
+        feedback: userText,
+      });
+    }
+
+    const arcOp = pendingPlan.operations.find(
+      (op) => op.operationType === "restructure_arc" && op.arcRestructure,
+    );
+    if (arcOp?.arcRestructure && session.universeId) {
+      const currentPlan = this.arcDirector.extractCurrentArcPlan(contextPackage);
+      if (currentPlan) {
+        const existingEpisodes = session.storyArcId
+          ? (
+              await this.deps.repos.episodes.listByUniverse(session.universeId, {
+                limit: 100,
+                storyArcId: session.storyArcId,
+              })
+            ).items
+          : [];
+        const generated = await this.arcDirector.generateRestructuredPlan({
+          universeId: session.universeId,
+          currentPlan,
+          proposal: arcOp.arcRestructure,
+          creatorFeedback: pendingPlan.summary,
+          existingEpisodes,
+        });
+        const applied = await this.sessionService.applyStructuralArcRestructure(
+          userId,
+          session.id,
+          {
+            restructuredPlan: generated.restructuredPlan,
+            proposal: arcOp.arcRestructure,
+            changeSummary: arcOp.description,
+          },
+        );
+        if (this.deps.repos.storyChangePlans) {
+          await this.deps.repos.storyChangePlans.updateStatus(pendingPlan.id, {
+            status: "executed",
+            executionSummary: `Restructured arc (${applied.impactReport.beforeEpisodeCount} -> ${applied.impactReport.afterEpisodeCount} episodes).`,
+          });
+        }
+        return {
+          doneMessage: `Executed Arc restructure plan **"${pendingPlan.title}"**.\n\n- Updated **${applied.storyArcArtifact.title}** and **${applied.roadmapArtifact.title}** (${applied.impactReport.beforeEpisodeCount} → ${applied.impactReport.afterEpisodeCount} episodes).\n- Approved/published episodes were preserved safely.`,
+          messageType: "review_prompt",
+          structuredPayload: {
+            executedChangePlanId: pendingPlan.id,
+            arcRestructureImpact: applied.impactReport,
+          },
+          alreadyPersistedByService: false,
+          decisionUpdates: [],
+          createdArtifacts: [],
+          analyticsEvents: [],
+        };
+      }
+    }
+
+    const hasExplicitPatches = pendingPlan.operations.some((op) => op.patches.length > 0);
+    if (hasExplicitPatches) {
+      const result = await this.sessionService.executeApprovedChangePlanDeterministically(
+        userId,
+        session.id,
+        pendingPlan.id,
+      );
+      return {
+        doneMessage: `Executed Change Plan **"${pendingPlan.title}"**. ${result.plan.executionSummary ?? ""}`,
+        messageType: "review_prompt",
+        structuredPayload: { executedChangePlanId: pendingPlan.id },
+        alreadyPersistedByService: false,
+        decisionUpdates: [],
+        createdArtifacts: [],
+        analyticsEvents: [],
+      };
+    }
+
+    const firstOp = pendingPlan.operations[0];
+    const targetArtifact =
+      (firstOp
+        ? latestArtifacts.find((a) => a.artifactType === firstOp.targetArtifactType)
+        : null) ?? latestArtifacts[0];
+    if (targetArtifact) {
+      const revOutcome = await this.handleArtifactRevisionTurn({
+        session,
+        artifact: targetArtifact,
+        allArtifacts: latestArtifacts,
+        recentMessages: contextPackage.recentMessages,
+        decisions: contextPackage.decisions.all,
+        messageId,
+        feedback: pendingPlan.summary,
+        requestAlternatives: false,
+      });
+      if (this.deps.repos.storyChangePlans) {
+        await this.deps.repos.storyChangePlans.updateStatus(pendingPlan.id, {
+          status: "executed",
+          executionSummary: `Applied planned revision to ${targetArtifact.artifactType}.`,
+        });
+      }
+      return revOutcome;
+    }
+
+    return {
+      doneMessage: `Approved change plan "${pendingPlan.title}".`,
+      messageType: "text",
+      alreadyPersistedByService: false,
+      decisionUpdates: [],
+      createdArtifacts: [],
+      analyticsEvents: [],
+    };
+  }
+
   private async persistTurnOutcome(params: {
     sessionId: string;
     userId: string;
     messageId: string;
+    existingDecisions?: CreationDecisionEntity[];
+    stage?: CreationStage;
     outcome: TurnExecutionOutcome;
   }): Promise<void> {
-    const { sessionId, userId, messageId, outcome } = params;
+    const { sessionId, userId, messageId, existingDecisions = [], stage, outcome } = params;
     await this.deps.uow.runInTransaction(async (tx) => {
       const freshSession = await tx.creationSessions.findById(sessionId);
       if (!freshSession) return;
 
       if (outcome.decisionUpdates.length > 0 && tx.creationDecisions) {
-        await tx.creationDecisions.upsertMany(sessionId, outcome.decisionUpdates);
+        const reconciled = reconcileCreativeDecisions({
+          existingDecisions,
+          incomingUpdates: outcome.decisionUpdates,
+          sourceMessageId: messageId,
+        });
+        if (tx.creationDecisions.supersedeDecision) {
+          for (const supersededId of reconciled.supersededDecisionIds) {
+            await tx.creationDecisions.supersedeDecision(sessionId, supersededId, null);
+          }
+        }
+        await tx.creationDecisions.upsertMany(sessionId, reconciled.updatesToApply);
       }
 
       let latestArtifact: CreationArtifactEntity | null = null;
@@ -2923,6 +3967,19 @@ export class CreativeDirectorOrchestrator {
           created.id,
         );
         latestArtifact = created;
+      }
+
+      if (tx.storyDependencies && (outcome.createdArtifacts.length > 0 || outcome.decisionUpdates.length > 0)) {
+        const latestArtifacts = await tx.creationArtifacts.listLatestBySession(freshSession.id);
+        const refreshedDecisions = tx.creationDecisions
+          ? await tx.creationDecisions.listBySession(freshSession.id)
+          : existingDecisions;
+        const deps = extractDeterministicStoryDependencies({
+          stage: stage ?? freshSession.stage,
+          artifacts: latestArtifacts,
+          decisions: refreshedDecisions,
+        });
+        await tx.storyDependencies.upsertMany(freshSession.id, deps);
       }
 
       const sessionPatch: Partial<CreationSessionEntity> = {};
@@ -2979,6 +4036,12 @@ export class CreativeDirectorOrchestrator {
   }): Promise<TurnExecutionOutcome> {
     const { session, recentMessages, decisions, assessment, text, intent } = params;
     const explicitRejections = extractRejectedIdeaPhrases(text);
+    const explicitProduction = resolveExplicitProductionPreferences({
+      userText: text,
+      recentMessages,
+      decisions,
+      brief: session.briefSummary,
+    });
 
     let extracted: z.infer<typeof ideaExtractorOutputSchema> = {
       subgenres: [],
@@ -3014,7 +4077,17 @@ export class CreativeDirectorOrchestrator {
       // Keep safe extraction fallback
     }
 
-    const decisionUpdates: CreativeDecisionUpdate[] = [...extracted.decisionUpdates];
+    const userProductionUpdates = buildUserProductionDecisionUpdates({
+      explicit: explicitProduction,
+      rationale: "Explicitly specified or confirmed by creator",
+    });
+    const decisionUpdates: CreativeDecisionUpdate[] = [
+      ...filterModelDecisionUpdatesForNeutrality({
+        updates: extracted.decisionUpdates,
+        explicit: explicitProduction,
+      }),
+      ...userProductionUpdates,
+    ];
     const rejectionPhrases = Array.from(
       new Set([
         ...explicitRejections,
@@ -3069,15 +4142,12 @@ export class CreativeDirectorOrchestrator {
     recordUserChoice("central_mystery", extracted.centralMystery, ["centralMystery", "centralConflict"]);
     recordUserChoice("stakes", extracted.stakes, ["stakes", "centralConflict"]);
 
-    const updatedBoundaries =
-      rejectionPhrases.length > 0
-        ? {
-            ageRating: session.briefSummary.contentBoundaries.ageRating,
-            exclusions: Array.from(
-              new Set([...session.briefSummary.contentBoundaries.exclusions, ...rejectionPhrases]),
-            ),
-          }
-        : undefined;
+    const updatedBoundaries = {
+      ageRating: explicitProduction.ageRating,
+      exclusions: Array.from(
+        new Set([...session.briefSummary.contentBoundaries.exclusions, ...rejectionPhrases]),
+      ),
+    };
 
     const updatedBrief = mergeCreativeBrief(session.briefSummary, {
       ...(extracted.workingTitle ? { workingTitle: extracted.workingTitle } : {}),
@@ -3087,8 +4157,8 @@ export class CreativeDirectorOrchestrator {
       subgenres: extracted.subgenres,
       ...(extracted.tone ? { tone: extracted.tone } : {}),
       ...(extracted.narrativeHook ? { narrativeHook: extracted.narrativeHook } : {}),
-      ...(extracted.targetAudience ? { targetAudience: extracted.targetAudience } : {}),
-      ...(updatedBoundaries ? { contentBoundaries: updatedBoundaries } : {}),
+      targetAudience: explicitProduction.targetAudience,
+      contentBoundaries: updatedBoundaries,
       ...(extracted.settingSummary ? { settingSummary: extracted.settingSummary } : {}),
       ...(extracted.protagonistConcept
         ? { protagonistConcept: extracted.protagonistConcept }
@@ -3098,13 +4168,9 @@ export class CreativeDirectorOrchestrator {
       ...(extracted.centralMystery ? { centralMystery: extracted.centralMystery } : {}),
       ...(extracted.stakes ? { stakes: extracted.stakes } : {}),
       themes: extracted.themes,
-      ...(extracted.requestedFormat ? { requestedFormat: extracted.requestedFormat } : {}),
-      ...(extracted.requestedDurationMinutes !== undefined
-        ? { requestedDurationMinutes: extracted.requestedDurationMinutes }
-        : {}),
-      ...(extracted.targetEpisodeCount !== undefined
-        ? { targetEpisodeCount: extracted.targetEpisodeCount }
-        : {}),
+      requestedFormat: explicitProduction.targetFormat,
+      requestedDurationMinutes: explicitProduction.requestedDurationMinutes,
+      targetEpisodeCount: explicitProduction.targetEpisodeCount,
       addUserConstraints:
         extracted.explicitUserConstraints.length > 0 ? extracted.explicitUserConstraints : [text],
       addDelegatedDimensions: extracted.delegatedDimensions,
@@ -3220,31 +4286,35 @@ export class CreativeDirectorOrchestrator {
         maxTokens: 1500,
         temperature: 0.4,
       });
-      generatedConcept = res.concept;
+      generatedConcept = enforceProductionNeutralityOnConcept(res.concept, explicitProduction);
       assistantMessage = res.assistantMessage;
       aiDecisionProposals = res.aiDecisionsProposed;
     } catch {
-      generatedConcept = storyConceptArtifactSchema.parse({
-        title: updatedBrief.workingTitle || updatedBrief.titleHint || "Untitled Echoes",
-        logline: updatedBrief.narrativeHook || updatedBrief.premise || text,
-        premise: updatedBrief.premise || text,
-        genre: updatedBrief.genre || "Speculative Mystery",
-        subgenres: updatedBrief.subgenres,
-        tone: updatedBrief.tone || "Atmospheric and tense",
-        targetAudience: updatedBrief.targetAudience,
-        contentBoundaries: updatedBrief.contentBoundaries,
-        settingHook: updatedBrief.settingSummary || "An atmospheric world shaped by your premise.",
-        protagonistHook:
-          updatedBrief.protagonistConcept || "A resourceful protagonist drawn into danger.",
-        centralConflict:
-          updatedBrief.centralConflict || "Uncovering a hidden truth before time runs out.",
-        ...(updatedBrief.centralMystery ? { centralMystery: updatedBrief.centralMystery } : {}),
-        ...(updatedBrief.stakes ? { stakes: updatedBrief.stakes } : {}),
-        episode1Hook: "An unexpected anomaly forces the protagonist into action.",
-        themes: updatedBrief.themes.length > 0 ? updatedBrief.themes : ["Truth", "Resilience"],
-        targetFormat: updatedBrief.requestedFormat,
-        targetDurationMinutes: updatedBrief.requestedDurationMinutes,
-      });
+      generatedConcept = enforceProductionNeutralityOnConcept(
+        storyConceptArtifactSchema.parse({
+          title: updatedBrief.workingTitle || updatedBrief.titleHint || "Untitled Echoes",
+          logline: updatedBrief.narrativeHook || updatedBrief.premise || text,
+          premise: updatedBrief.premise || text,
+          genre: updatedBrief.genre || "Speculative Mystery",
+          subgenres: updatedBrief.subgenres,
+          tone: updatedBrief.tone || "Tense and character-driven",
+          targetAudience: updatedBrief.targetAudience,
+          contentBoundaries: updatedBrief.contentBoundaries,
+          settingHook: updatedBrief.settingSummary || "An original world shaped by your premise.",
+          protagonistHook:
+            updatedBrief.protagonistConcept || "A resourceful protagonist drawn into danger.",
+          centralConflict:
+            updatedBrief.centralConflict || "Uncovering a hidden truth before time runs out.",
+          ...(updatedBrief.centralMystery ? { centralMystery: updatedBrief.centralMystery } : {}),
+          ...(updatedBrief.stakes ? { stakes: updatedBrief.stakes } : {}),
+          episode1Hook: "An unexpected anomaly forces the protagonist into action.",
+          themes: updatedBrief.themes.length > 0 ? updatedBrief.themes : ["Truth", "Resilience"],
+          targetFormat: updatedBrief.requestedFormat,
+          targetDurationMinutes: updatedBrief.requestedDurationMinutes,
+          targetEpisodeCount: updatedBrief.targetEpisodeCount,
+        }),
+        explicitProduction,
+      );
       assistantMessage = `I've drafted the Story Concept for **${generatedConcept.title}**. Review it in the panel on the right — you can edit any section directly, ask for changes in chat, or approve it to prepare your Universe Creation Brief.`;
     }
 
@@ -3260,19 +4330,34 @@ export class CreativeDirectorOrchestrator {
         ? { centralMystery: generatedConcept.centralMystery }
         : {}),
       ...(generatedConcept.stakes ? { stakes: generatedConcept.stakes } : {}),
+      targetAudience: generatedConcept.targetAudience,
+      contentBoundaries: generatedConcept.contentBoundaries,
+      requestedFormat: generatedConcept.targetFormat,
+      requestedDurationMinutes: generatedConcept.targetDurationMinutes,
+      targetEpisodeCount: generatedConcept.targetEpisodeCount,
       openQuestions: [],
     });
 
+    const userEstablishedTopics = new Set(
+      decisionUpdates
+        .filter((d) => d.status === "user_established" || d.status === "user_approved")
+        .map((d) => d.topic.toLowerCase()),
+    );
     const conceptAiDecisions = buildDecisionUpdatesFromConcept({
       concept: generatedConcept,
       origin: "ai",
       status: "ai_proposed",
       artifactRevision: 1,
       rationale: "Proposed in initial Story Concept draft",
+    }).filter((d) => !userEstablishedTopics.has(d.topic.toLowerCase()));
+    const safeAiProposals = filterModelDecisionUpdatesForNeutrality({
+      updates: aiDecisionProposals,
+      explicit: explicitProduction,
+      userAlreadyEstablishedTopics: userEstablishedTopics,
     });
     const combinedDecisionUpdates: CreativeDecisionUpdate[] = [
       ...conceptAiDecisions,
-      ...aiDecisionProposals,
+      ...safeAiProposals,
       ...decisionUpdates,
     ];
 
@@ -3436,16 +4521,50 @@ export class CreativeDirectorOrchestrator {
     }
 
     const explicitRejections = extractRejectedIdeaPhrases(feedback);
-    const feedbackRejectionDecisions: CreativeDecisionUpdate[] = explicitRejections.map((phrase) => ({
-      topic: `avoid_${toDecisionSlug(phrase)}`,
-      value: phrase,
-      status: "user_rejected",
-      origin: "user",
-      relatedSections: ["contentBoundaries", "premise", "settingHook", "centralConflict"],
-      artifactType: artifact.artifactType,
-      artifactRevision: artifact.revision,
-      rationale: "Rejected explicitly in revision feedback",
-    }));
+    const rejectedFormatsInTurn = detectRejectedFormatsFromText(feedback);
+    const explicitProduction = resolveExplicitProductionPreferences({
+      userText: feedback,
+      recentMessages,
+      decisions,
+      brief: session.briefSummary,
+    });
+    const productionDecisionUpdates: CreativeDecisionUpdate[] =
+      artifact.artifactType === "story_concept"
+        ? buildUserProductionDecisionUpdates({
+            explicit: explicitProduction,
+            artifactType: "story_concept",
+            artifactRevision: artifact.revision + 1,
+            rationale: "Updated from creator revision feedback",
+          }).filter((u) =>
+            u.status === "user_rejected"
+              ? rejectedFormatsInTurn.some(
+                  (rf) => u.value === rf || u.value === rf.replace(/_/g, " "),
+                )
+              : (u.topic === "target_format" &&
+                  explicitProduction.formatMentionedInCurrentTurn !== null) ||
+                (u.topic === "target_duration" &&
+                  explicitProduction.durationMentionedInCurrentTurn !== null) ||
+                (u.topic === "target_episode_count" &&
+                  explicitProduction.episodeCountMentionedInCurrentTurn !== null) ||
+                (u.topic === "age_rating" &&
+                  explicitProduction.ageRatingMentionedInCurrentTurn !== null) ||
+                (u.topic === "target_audience" &&
+                  explicitProduction.audienceMentionedInCurrentTurn !== null),
+          )
+        : [];
+    const feedbackRejectionDecisions: CreativeDecisionUpdate[] = [
+      ...explicitRejections.map((phrase) => ({
+        topic: `avoid_${toDecisionSlug(phrase)}`,
+        value: phrase,
+        status: "user_rejected" as const,
+        origin: "user" as const,
+        relatedSections: ["contentBoundaries", "premise", "settingHook", "centralConflict"],
+        artifactType: artifact.artifactType,
+        artifactRevision: artifact.revision,
+        rationale: "Rejected explicitly in revision feedback",
+      })),
+      ...productionDecisionUpdates,
+    ];
 
     // Targeted patch-based revision without full workflow regeneration
     const promptKey: PromptKey =
@@ -3466,9 +4585,24 @@ export class CreativeDirectorOrchestrator {
       decisions,
       feedback,
       requestAlternatives,
+      explicitProduction,
       ...(targetSection !== undefined ? { targetSection } : {}),
       ...(targetEntity !== undefined ? { targetEntity } : {}),
     });
+
+    if (artifact.artifactType === "story_concept") {
+      patchPlan.patches = reconcileConceptPatchesForNeutrality({
+        baseRevision: artifact.revision,
+        currentContent: artifact.content,
+        patches: patchPlan.patches,
+        explicit: explicitProduction,
+        rejectedFormatsInTurn,
+      });
+      patchPlan.decisionUpdates = filterModelDecisionUpdatesForNeutrality({
+        updates: patchPlan.decisionUpdates,
+        explicit: explicitProduction,
+      });
+    }
 
     const extraPlanRejections: CreativeDecisionUpdate[] = patchPlan.rejectedIdeasToAvoid.map(
       (phrase) => ({
@@ -3493,10 +4627,20 @@ export class CreativeDirectorOrchestrator {
     ];
 
     if (patchPlan.patches.length === 0) {
+      const nextBriefOnNoPatch =
+        artifact.artifactType === "story_concept" && rejectedFormatsInTurn.length > 0
+          ? mergeCreativeBrief(session.briefSummary, {
+              requestedFormat: explicitProduction.targetFormat,
+            })
+          : undefined;
       return {
-        doneMessage: patchPlan.summary,
+        doneMessage:
+          rejectedFormatsInTurn.length > 0
+            ? `Noted — I won't use ${rejectedFormatsInTurn.map((f) => f.replace(/_/g, " ")).join(", ")} and will keep the format undecided until you choose one.`
+            : patchPlan.summary,
         messageType: "text",
         alreadyPersistedByService: false,
+        ...(nextBriefOnNoPatch ? { nextBrief: nextBriefOnNoPatch } : {}),
         decisionUpdates: [...feedbackRejectionDecisions, ...extraPlanRejections, ...patchPlan.decisionUpdates],
         createdArtifacts: [],
         analyticsEvents: [],
@@ -3727,10 +4871,18 @@ export class CreativeDirectorOrchestrator {
     decisions?: CreationDecisionEntity[];
     feedback: string;
     requestAlternatives: boolean;
+    explicitProduction?: ExplicitProductionPreferences;
     priorPatchError?: string;
     schemaName: string;
     temperature: number;
   }): Promise<z.infer<typeof feedbackToPatchOutputSchema>> {
+    const explicit =
+      params.explicitProduction ??
+      resolveExplicitProductionPreferences({
+        userText: params.feedback,
+        decisions: params.decisions ?? [],
+        brief: params.session.briefSummary,
+      });
     const conceptRes = await runStructuredPrompt({
       chatModel: this.deps.chatModel,
       promptId: "director.concept-reviser.v1",
@@ -3751,10 +4903,11 @@ export class CreativeDirectorOrchestrator {
       maxTokens: 1200,
       temperature: params.temperature,
     });
+    const safeRevisedConcept = enforceProductionNeutralityOnConcept(conceptRes.concept, explicit);
     const diffPatches = buildConceptDiffPatches({
       baseRevision: params.artifact.revision,
       currentContent: params.artifact.content,
-      revisedConcept: conceptRes.concept,
+      revisedConcept: safeRevisedConcept,
     });
     const summaryWithAlternatives =
       diffPatches.length === 0 && conceptRes.alternatives.length > 0
@@ -3768,7 +4921,10 @@ export class CreativeDirectorOrchestrator {
       summary: summaryWithAlternatives,
       needsFullRegenerate: false,
       rejectedIdeasToAvoid: [],
-      decisionUpdates: conceptRes.aiDecisionsProposed,
+      decisionUpdates: filterModelDecisionUpdatesForNeutrality({
+        updates: conceptRes.aiDecisionsProposed,
+        explicit,
+      }),
       dependentSections: [],
     };
   }
@@ -3781,6 +4937,7 @@ export class CreativeDirectorOrchestrator {
     decisions?: CreationDecisionEntity[];
     feedback: string;
     requestAlternatives: boolean;
+    explicitProduction?: ExplicitProductionPreferences;
     targetSection?: string;
     targetEntity?: string;
   }): Promise<z.infer<typeof feedbackToPatchOutputSchema>> {
@@ -3792,6 +4949,7 @@ export class CreativeDirectorOrchestrator {
       decisions = [],
       feedback,
       requestAlternatives,
+      explicitProduction,
       targetSection,
       targetEntity,
     } = params;
@@ -3805,6 +4963,7 @@ export class CreativeDirectorOrchestrator {
           decisions,
           feedback,
           requestAlternatives,
+          ...(explicitProduction ? { explicitProduction } : {}),
           schemaName: "director_concept_alternatives",
           temperature: 0.45,
         });
@@ -4174,16 +5333,85 @@ export class CreativeDirectorOrchestrator {
         if (!arc || !run || run.workflowType !== "arc") {
           return "Story Arc generation run is not ready for approval.";
         }
+
+        const pendingPrompt = session.creativeState?.pendingArcApprovalFormatPrompt ?? null;
+        const replyFormat = pendingPrompt
+          ? resolveFormatSelectionReply(text)
+          : detectRequestedFormatFromText(text);
+        const chosenFormat =
+          replyFormat ??
+          arc.autoGenerationConfig.defaultFormat ??
+          session.briefSummary.requestedFormat;
+
+        if (!chosenFormat) {
+          const prompt = this.buildEpisodeFormatPromptMessage(
+            "Before I approve the Story Arc and generate **Episode 1**, which format would you like to generate episodes in for this arc?",
+          );
+          await this.deps.uow.runInTransaction(async (tx) => {
+            const fresh = await tx.creationSessions.findById(session.id);
+            if (!fresh) return;
+            const prevState = sessionCreativeStateSchema.parse(fresh.creativeState ?? {});
+            await tx.creationSessions.update(
+              fresh.id,
+              {
+                creativeState: {
+                  ...prevState,
+                  pendingArcApprovalFormatPrompt: {
+                    storyArcId: arc.id,
+                    artifactId: artifact.id,
+                    generationRunId: run.id,
+                    createdAt: new Date().toISOString(),
+                  },
+                },
+              },
+              fresh.version,
+            );
+            await tx.creationMessages.create({
+              sessionId: fresh.id,
+              role: "assistant",
+              messageType: "question",
+              content: prompt.content,
+              structuredPayload: { ...prompt.structuredPayload, ...replyPayload },
+            });
+          });
+          return prompt.content;
+        }
+
+        const formatInfo = EPISODE_FORMAT_CATALOG.find((item) => item.id === chosenFormat);
+        const formatLabel = formatInfo?.displayName ?? chosenFormat.replace(/_/g, " ");
         await this.deps.uow.runInTransaction(async (tx) => {
           const fresh = await tx.creationSessions.findById(session.id);
           if (!fresh) return;
-          await tx.creationSessions.update(fresh.id, { stage: "arc_approval" }, fresh.version);
+          const storyArcRepo: Partial<typeof tx.storyArcs> = tx.storyArcs;
+          if (
+            arc.autoGenerationConfig.defaultFormat !== chosenFormat &&
+            typeof storyArcRepo.updateWithVersion === "function"
+          ) {
+            await storyArcRepo.updateWithVersion(arc.id, arc.currentVersion, {
+              autoGenerationConfig: {
+                ...arc.autoGenerationConfig,
+                defaultFormat: chosenFormat,
+              },
+            });
+          }
+          const prevState = sessionCreativeStateSchema.parse(fresh.creativeState ?? {});
+          await tx.creationSessions.update(
+            fresh.id,
+            {
+              stage: "arc_approval",
+              creativeState: {
+                ...prevState,
+                pendingArcApprovalFormatPrompt: null,
+              },
+            },
+            fresh.version,
+          );
           await tx.creationMessages.create({
             sessionId: fresh.id,
             role: "assistant",
             messageType: "status",
-            content: "Finalizing Story Arc approval and launching Episode 1 generation...",
-            structuredPayload: replyPayload,
+            content: `Finalizing Story Arc approval and launching Episode 1 generation (${formatLabel})...`,
+            structuredPayload: { selectedFormat: chosenFormat, ...replyPayload },
           });
         });
         if (this.deps.queues.arc) {
@@ -4520,6 +5748,216 @@ export class CreativeDirectorOrchestrator {
     return reply;
   }
 
+  private buildEpisodeFormatPromptMessage(intro: string): {
+    content: string;
+    structuredPayload: Record<string, unknown>;
+  } {
+    const defaultItem = EPISODE_FORMAT_CATALOG[0];
+    const defaultDisplayName = defaultItem?.displayName ?? "Novel-style prose";
+    const lines = [
+      intro,
+      "",
+      `Default format: **${defaultDisplayName}** — reply **"default"** (or **"yes"**) to use it, or choose a format:`,
+      ...EPISODE_FORMAT_CATALOG.map(
+        (item, idx) =>
+          `${idx + 1}. **${item.displayName}**${item.id === "novel_prose" ? " _(Default)_" : ""} — ${item.description}`,
+      ),
+    ];
+    return {
+      content: lines.join("\n"),
+      structuredPayload: {
+        formatPrompt: {
+          defaultFormat: "novel_prose",
+          options: EPISODE_FORMAT_CATALOG.map((item) => ({
+            id: item.id,
+            displayName: item.displayName,
+            description: item.description,
+            isDefault: item.id === "novel_prose",
+          })),
+        },
+      },
+    };
+  }
+
+  private async launchStoryDirectorEpisode(params: {
+    session: CreationSessionEntity;
+    universe: { id: string; name: string };
+    characters: Array<{ id: string; name: string }>;
+    existingEpisodeCount: number;
+    targetArc: StoryArcEntity | null;
+    roadmapItem: EpisodeRoadmapItemEntity | null;
+    promptText: string;
+    episodePrompt?: string;
+    focusCharacterNamesOrIds: string[];
+    format: OutputFormat;
+    explicitDuration: number | null;
+    replyText?: string;
+    replyPayload: Record<string, unknown>;
+  }): Promise<string> {
+    const {
+      session,
+      universe,
+      characters,
+      existingEpisodeCount,
+      targetArc,
+      roadmapItem,
+      promptText,
+      episodePrompt,
+      focusCharacterNamesOrIds,
+      format,
+      explicitDuration,
+      replyPayload,
+    } = params;
+
+    const lowerPrompt = promptText.toLowerCase();
+    const matchedCharIds = characters
+      .filter((c) =>
+        focusCharacterNamesOrIds.some(
+          (ref) =>
+            ref === c.id ||
+            c.name.toLowerCase().includes(ref.toLowerCase()) ||
+            lowerPrompt.includes(c.name.toLowerCase()),
+        ),
+      )
+      .map((c) => c.id);
+
+    const episodeTitle = roadmapItem
+      ? roadmapItem.title
+      : `Episode ${existingEpisodeCount + 1}: New Chapter`;
+    const episodeSynopsis =
+      episodePrompt ||
+      roadmapItem?.premise ||
+      `Continuing ${universe.name} based on creator direction: ${promptText}`;
+    const durationMinutes = explicitDuration ?? PROVISIONAL_SYSTEM_EPISODE_DURATION_MINUTES;
+    const formatInfo = EPISODE_FORMAT_CATALOG.find((item) => item.id === format);
+    const formatLabel = formatInfo?.displayName ?? format.replace(/_/g, " ");
+    const baseReply =
+      params.replyText ?? `Starting **${episodeTitle}** in **${formatLabel}** format.`;
+
+    const created = await this.deps.uow.runInTransaction(async (tx) => {
+      const freshSession = await tx.creationSessions.findById(session.id);
+      if (!freshSession) return null;
+
+      const storyArcRepo: Partial<typeof tx.storyArcs> = tx.storyArcs;
+      if (
+        targetArc &&
+        targetArc.autoGenerationConfig.defaultFormat === null &&
+        typeof storyArcRepo.updateWithVersion === "function"
+      ) {
+        await storyArcRepo.updateWithVersion(targetArc.id, targetArc.currentVersion, {
+          autoGenerationConfig: {
+            ...targetArc.autoGenerationConfig,
+            defaultFormat: format,
+          },
+        });
+      }
+
+      const ep = await tx.episodes.create({
+        universeId: universe.id,
+        storyArcId: targetArc?.id ?? null,
+        roadmapItemId: roadmapItem?.id ?? null,
+        type: targetArc ? "arc_dependent" : "standalone",
+        title: episodeTitle,
+        synopsis: episodeSynopsis,
+        durationMinutes,
+        narrationWordsPerMinute: 145,
+        format,
+        status: "draft",
+        currentDraftVersion: 1,
+        publishedVersionId: null,
+      });
+
+      const epRun = await tx.generationRuns.create({
+        userId: freshSession.userId,
+        universeId: universe.id,
+        storyArcId: targetArc?.id ?? null,
+        episodeId: ep.id,
+        workflowType: "episode",
+        status: "queued",
+        idempotencyKey: `creation:${freshSession.id}:director-ep:${ep.id}`,
+        currentNode: null,
+        input: {
+          universeId: universe.id,
+          storyArcId: targetArc?.id ?? null,
+          roadmapItemId: roadmapItem?.id ?? null,
+          episodeType: targetArc ? "arc_dependent" : "standalone",
+          durationMinutes,
+          narrationWordsPerMinute: 145,
+          format,
+          outputFormat: format,
+          provisionalSystemFormatUsed: false,
+          provisionalSystemDurationUsed: explicitDuration === null,
+          prompt: `${episodeSynopsis} Creator direction: ${promptText}`,
+          focusCharacterIds:
+            matchedCharIds.length > 0
+              ? matchedCharIds
+              : (roadmapItem?.focusCharacterIds ?? []),
+          contentConstraints: freshSession.briefSummary.userConstraints.slice(0, 8),
+        },
+        result: null,
+        error: null,
+        threadId: `run-${randomUUID()}`,
+        checkpointRef: null,
+        promptVersion: "episode.v1",
+        modelMetadata: {},
+        usage: null,
+        startedAt: null,
+        completedAt: null,
+      });
+
+      const prevState = sessionCreativeStateSchema.parse(freshSession.creativeState ?? {});
+      await tx.creationSessions.update(
+        freshSession.id,
+        {
+          mode: "story_director",
+          status: "active",
+          stage: "episode_building",
+          episodeId: ep.id,
+          storyArcId: targetArc?.id ?? freshSession.storyArcId,
+          activeGenerationRunId: epRun.id,
+          creativeState: {
+            ...prevState,
+            pendingEpisodeFormatPrompt: null,
+          },
+        },
+        freshSession.version,
+      );
+
+      await tx.creationMessages.create({
+        sessionId: freshSession.id,
+        role: "assistant",
+        messageType: "status",
+        content: `${baseReply}\n\nQueued generation for **${ep.title}** (${durationMinutes} min ${formatLabel}).`,
+        structuredPayload: {
+          episodeId: ep.id,
+          generationRunId: epRun.id,
+          selectedFormat: format,
+          ...replyPayload,
+        },
+      });
+
+      return epRun;
+    });
+
+    if (created && this.deps.queues.episode) {
+      await this.deps.queues.episode.add(
+        "start",
+        {
+          runId: created.id,
+          userId: session.userId,
+          workflowType: "episode",
+          idempotencyKey: created.idempotencyKey,
+          outputFormat: format,
+        },
+        {
+          jobId: buildGenerationJobId(created.id, "start"),
+        },
+      );
+    }
+
+    return baseReply;
+  }
+
   private async handleStoryDirectorTurn(
     session: CreationSessionEntity,
     text: string,
@@ -4560,6 +5998,90 @@ export class CreativeDirectorOrchestrator {
           (r.status === "planned" || r.status === "ready") &&
           !episodesPage.items.some((e) => e.roadmapItemId === r.id),
       ) ?? null;
+
+    const pendingEpisodePrompt = session.creativeState?.pendingEpisodeFormatPrompt ?? null;
+    if (pendingEpisodePrompt) {
+      if (isPendingFormatCancelText(text)) {
+        const cancelMsg =
+          "Cancelled generating the next episode for now. Let me know what you'd like to do next.";
+        await this.deps.uow.runInTransaction(async (tx) => {
+          const fresh = await tx.creationSessions.findById(session.id);
+          if (!fresh) return;
+          const prevState = sessionCreativeStateSchema.parse(fresh.creativeState ?? {});
+          await tx.creationSessions.update(
+            fresh.id,
+            {
+              creativeState: {
+                ...prevState,
+                pendingEpisodeFormatPrompt: null,
+              },
+            },
+            fresh.version,
+          );
+          await tx.creationMessages.create({
+            sessionId: fresh.id,
+            role: "assistant",
+            messageType: "text",
+            content: cancelMsg,
+            structuredPayload: replyPayload,
+          });
+        });
+        return cancelMsg;
+      }
+
+      const resolvedPendingFormat = resolveFormatSelectionReply(text);
+      if (resolvedPendingFormat) {
+        const targetArc =
+          (pendingEpisodePrompt.storyArcId
+            ? arcs.items.find((a) => a.id === pendingEpisodePrompt.storyArcId)
+            : activeArc) ?? null;
+        const targetRoadmap = targetArc
+          ? targetArc.id === activeArc?.id
+            ? roadmap
+            : await this.deps.repos.storyArcs.listRoadmapItems(targetArc.id)
+          : [];
+        const targetRoadmapItem = pendingEpisodePrompt.roadmapItemId
+          ? (targetRoadmap.find((r) => r.id === pendingEpisodePrompt.roadmapItemId) ?? null)
+          : nextPlannedRoadmapItem;
+
+        return this.launchStoryDirectorEpisode({
+          session,
+          universe,
+          characters,
+          existingEpisodeCount: episodesPage.items.length,
+          targetArc,
+          roadmapItem: targetRoadmapItem,
+          promptText: pendingEpisodePrompt.userPrompt,
+          ...(pendingEpisodePrompt.episodePrompt
+            ? { episodePrompt: pendingEpisodePrompt.episodePrompt }
+            : {}),
+          focusCharacterNamesOrIds: pendingEpisodePrompt.focusCharacterNamesOrIds,
+          format: resolvedPendingFormat,
+          explicitDuration:
+            pendingEpisodePrompt.durationMinutes ??
+            session.briefSummary.requestedDurationMinutes ??
+            null,
+          replyPayload,
+        });
+      }
+
+      // Clear stale pending prompt before handling a new unrelated turn below.
+      await this.deps.uow.runInTransaction(async (tx) => {
+        const fresh = await tx.creationSessions.findById(session.id);
+        if (!fresh) return;
+        const prevState = sessionCreativeStateSchema.parse(fresh.creativeState ?? {});
+        await tx.creationSessions.update(
+          fresh.id,
+          {
+            creativeState: {
+              ...prevState,
+              pendingEpisodeFormatPrompt: null,
+            },
+          },
+          fresh.version,
+        );
+      });
+    }
 
     let directive: z.infer<typeof storyDirectorReplyOutputSchema>;
     const lower = text.toLowerCase();
@@ -4634,129 +6156,76 @@ export class CreativeDirectorOrchestrator {
     }
 
     if (directive.actionType === "create_next_episode") {
-      const matchedCharIds = characters
-        .filter((c) =>
-          directive.focusCharacterNamesOrIds.some(
-            (ref) =>
-              ref === c.id ||
-              c.name.toLowerCase().includes(ref.toLowerCase()) ||
-              lower.includes(c.name.toLowerCase()),
-          ),
-        )
-        .map((c) => c.id);
-
       const useRoadmapItem = activeArc ? nextPlannedRoadmapItem : null;
-      const episodeTitle = useRoadmapItem
-        ? useRoadmapItem.title
-        : `Episode ${episodesPage.items.length + 1}: New Chapter`;
-      const episodeSynopsis =
-        directive.episodePrompt ||
-        useRoadmapItem?.premise ||
-        `Continuing ${universe.name} based on creator direction: ${text}`;
-      const format = directive.format ?? session.briefSummary.requestedFormat;
-      const durationMinutes =
-        directive.durationMinutes ?? session.briefSummary.requestedDurationMinutes;
+      const userExplicitFormat = detectRequestedFormatFromText(text) ?? directive.format ?? null;
+      const rememberedFormat = activeArc
+        ? activeArc.autoGenerationConfig.defaultFormat
+        : session.briefSummary.requestedFormat;
+      const resolvedFormat = userExplicitFormat ?? rememberedFormat;
+      const explicitDuration =
+        directive.durationMinutes ?? session.briefSummary.requestedDurationMinutes ?? null;
 
-      const created = await this.deps.uow.runInTransaction(async (tx) => {
-        const freshSession = await tx.creationSessions.findById(session.id);
-        if (!freshSession) return null;
-
-        const ep = await tx.episodes.create({
-          universeId: universe.id,
-          storyArcId: useRoadmapItem && activeArc ? activeArc.id : (activeArc?.id ?? null),
-          roadmapItemId: useRoadmapItem?.id ?? null,
-          type: activeArc ? "arc_dependent" : "standalone",
-          title: episodeTitle,
-          synopsis: episodeSynopsis,
-          durationMinutes,
-          narrationWordsPerMinute: 145,
-          format,
-          status: "draft",
-          currentDraftVersion: 1,
-          publishedVersionId: null,
-        });
-
-        const epRun = await tx.generationRuns.create({
-          userId: freshSession.userId,
-          universeId: universe.id,
-          storyArcId: activeArc?.id ?? null,
-          episodeId: ep.id,
-          workflowType: "episode",
-          status: "queued",
-          idempotencyKey: `creation:${freshSession.id}:director-ep:${ep.id}`,
-          currentNode: null,
-          input: {
-            universeId: universe.id,
-            storyArcId: activeArc?.id ?? null,
-            roadmapItemId: useRoadmapItem?.id ?? null,
-            episodeType: activeArc ? "arc_dependent" : "standalone",
-            durationMinutes,
-            narrationWordsPerMinute: 145,
-            format,
-            outputFormat: format,
-            prompt: `${episodeSynopsis} Creator direction: ${text}`,
-            focusCharacterIds:
-              matchedCharIds.length > 0
-                ? matchedCharIds
-                : (useRoadmapItem?.focusCharacterIds ?? []),
-            contentConstraints: freshSession.briefSummary.userConstraints.slice(0, 8),
-          },
-          result: null,
-          error: null,
-          threadId: `run-${randomUUID()}`,
-          checkpointRef: null,
-          promptVersion: "episode.v1",
-          modelMetadata: {},
-          usage: null,
-          startedAt: null,
-          completedAt: null,
-        });
-
-        await tx.creationSessions.update(
-          freshSession.id,
-          {
-            mode: "story_director",
-            status: "active",
-            stage: "episode_building",
-            episodeId: ep.id,
-            storyArcId: activeArc?.id ?? freshSession.storyArcId,
-            activeGenerationRunId: epRun.id,
-          },
-          freshSession.version,
+      if (!resolvedFormat) {
+        const targetLabel = useRoadmapItem ? `**${useRoadmapItem.title}**` : "the next episode";
+        const arcNote = activeArc
+          ? " Once chosen, this arc will remember your format for future episodes unless you override it."
+          : "";
+        const prompt = this.buildEpisodeFormatPromptMessage(
+          `Before I generate ${targetLabel}, which format would you like to use?${arcNote}`,
         );
-
-        await tx.creationMessages.create({
-          sessionId: freshSession.id,
-          role: "assistant",
-          messageType: "status",
-          content: `${directive.reply}\n\nQueued generation for **${ep.title}** (${durationMinutes} min ${format.replace("_", " ")}).`,
-          structuredPayload: { episodeId: ep.id, generationRunId: epRun.id, ...replyPayload },
+        await this.deps.uow.runInTransaction(async (tx) => {
+          const freshSession = await tx.creationSessions.findById(session.id);
+          if (!freshSession) return;
+          const prevState = sessionCreativeStateSchema.parse(freshSession.creativeState ?? {});
+          await tx.creationSessions.update(
+            freshSession.id,
+            {
+              creativeState: {
+                ...prevState,
+                pendingEpisodeFormatPrompt: {
+                  storyArcId: activeArc?.id ?? null,
+                  userPrompt: text,
+                  ...(directive.episodePrompt ? { episodePrompt: directive.episodePrompt } : {}),
+                  focusCharacterNamesOrIds: directive.focusCharacterNamesOrIds,
+                  ...(directive.durationMinutes ? { durationMinutes: directive.durationMinutes } : {}),
+                  roadmapItemId: useRoadmapItem?.id ?? null,
+                  createdAt: new Date().toISOString(),
+                },
+              },
+            },
+            freshSession.version,
+          );
+          await tx.creationMessages.create({
+            sessionId: freshSession.id,
+            role: "assistant",
+            messageType: "question",
+            content: prompt.content,
+            structuredPayload: { ...prompt.structuredPayload, ...replyPayload },
+          });
         });
-
-        return epRun;
-      });
-
-      if (created && this.deps.queues.episode) {
-        await this.deps.queues.episode.add(
-          "start",
-          {
-            runId: created.id,
-            userId: session.userId,
-            workflowType: "episode",
-            idempotencyKey: created.idempotencyKey,
-            outputFormat: format,
-          },
-          {
-            jobId: buildGenerationJobId(created.id, "start"),
-          },
-        );
+        return prompt.content;
       }
 
-      return directive.reply;
+      return this.launchStoryDirectorEpisode({
+        session,
+        universe,
+        characters,
+        existingEpisodeCount: episodesPage.items.length,
+        targetArc: activeArc,
+        roadmapItem: useRoadmapItem,
+        promptText: text,
+        ...(directive.episodePrompt ? { episodePrompt: directive.episodePrompt } : {}),
+        focusCharacterNamesOrIds: directive.focusCharacterNamesOrIds,
+        format: resolvedFormat,
+        explicitDuration,
+        replyText: directive.reply,
+        replyPayload,
+      });
     }
 
     if (directive.actionType === "start_new_arc") {
       const arcConcept = directive.arcConcept || text;
+      const newArcRequestedFormat = detectRequestedFormatFromText(text);
       const arcIdempotencyKey = `creation:${session.id}:director-arc:${Date.now()}`;
       const arcInput = inferArcInputFromUniverseAndBrief({
         universeId: universe.id,
@@ -4781,7 +6250,7 @@ export class CreativeDirectorOrchestrator {
           autoGenerationConfig: {
             enabled: false,
             approvalPolicy: "review_required",
-            defaultFormat: freshSession.briefSummary.requestedFormat,
+            defaultFormat: newArcRequestedFormat,
             defaultDurationMinutes: freshSession.briefSummary.requestedDurationMinutes,
             maxPendingDrafts: 1,
           },
@@ -4810,6 +6279,7 @@ export class CreativeDirectorOrchestrator {
           completedAt: null,
         });
 
+        const prevState = sessionCreativeStateSchema.parse(freshSession.creativeState ?? {});
         await tx.creationSessions.update(
           freshSession.id,
           {
@@ -4818,6 +6288,15 @@ export class CreativeDirectorOrchestrator {
             stage: "arc_building",
             storyArcId: arc.id,
             activeGenerationRunId: arcRun.id,
+            briefSummary: {
+              ...freshSession.briefSummary,
+              requestedFormat: newArcRequestedFormat,
+            },
+            creativeState: {
+              ...prevState,
+              pendingArcApprovalFormatPrompt: null,
+              pendingEpisodeFormatPrompt: null,
+            },
           },
           freshSession.version,
         );
@@ -4910,6 +6389,19 @@ export function createCreationOrchestrationProcessor(deps: {
         await deps.orchestrator.getObserver().syncWorkflowRun(payload.generationRunId);
         jobLog.info({ generationRunId: payload.generationRunId }, "creation_workflow_synced");
         return { synced: true };
+      }
+
+      if (payload.action === "execute_change_plan" && payload.changePlanId) {
+        const result = await deps.orchestrator.executeApprovedChangePlanById({
+          sessionId: payload.sessionId,
+          userId: payload.userId,
+          planId: payload.changePlanId,
+        });
+        jobLog.info(
+          { changePlanId: payload.changePlanId, status: result.status },
+          "creation_change_plan_executed",
+        );
+        return result;
       }
 
       if (!payload.messageId) {

@@ -12,6 +12,7 @@ import type {
   PaginationParams,
   PlaybackProgressEntity,
   RepositoryRegistry,
+  StoryArcEntity,
   UnitOfWork,
 } from "../repositories.js";
 import { renderStructuredEpisode } from "../rules/episode-renderer.js";
@@ -38,9 +39,9 @@ export class EpisodeService {
     userId: string,
     universeId: string,
     input: CreateEpisodeRequest | CreateEpisodeRequestInput,
+    options?: { explicitFormatProvided?: boolean },
   ): Promise<EpisodeEntity> {
     await requireOwnedUniverse(this.repos, universeId, userId);
-    const resolvedFormat = input.outputFormat ?? input.format ?? "audio_drama";
     if (input.format && input.outputFormat && input.format !== input.outputFormat) {
       throw new ValidationError(
         `Conflicting format ('${input.format}') and outputFormat ('${input.outputFormat}') values provided.`,
@@ -51,11 +52,14 @@ export class EpisodeService {
       throw new ValidationError("Standalone episodes cannot belong to an arc or roadmap item.");
     }
 
+    const explicitFormatProvided =
+      options?.explicitFormatProvided ?? (input.outputFormat !== undefined || input.format !== undefined);
+    let arc: StoryArcEntity | null = null;
     if (input.type === "arc_dependent") {
       if (!input.storyArcId) {
         throw new ValidationError("storyArcId is required for arc-dependent episodes.");
       }
-      const arc = await this.repos.storyArcs.findById(input.storyArcId);
+      arc = await this.repos.storyArcs.findById(input.storyArcId);
       if (!arc || arc.universeId !== universeId) {
         throw new ValidationError("storyArcId does not belong to this universe.");
       }
@@ -66,6 +70,13 @@ export class EpisodeService {
         }
       }
     }
+
+    const resolvedFormat = explicitFormatProvided
+      ? (input.outputFormat ?? input.format ?? "novel_prose")
+      : (arc?.autoGenerationConfig.defaultFormat ?? "novel_prose");
+
+    const arcToRememberFormat =
+      arc && arc.autoGenerationConfig.defaultFormat === null && explicitFormatProvided ? arc : null;
 
     return this.uow.runInTransaction(async (tx) => {
       const episode = await tx.episodes.create({
@@ -83,6 +94,22 @@ export class EpisodeService {
         currentDraftVersion: 1,
         publishedVersionId: null,
       });
+
+      const storyArcRepo: Partial<typeof tx.storyArcs> = tx.storyArcs;
+      if (arcToRememberFormat && typeof storyArcRepo.updateWithVersion === "function") {
+        const freshArc =
+          typeof storyArcRepo.findById === "function"
+            ? await storyArcRepo.findById(arcToRememberFormat.id)
+            : arcToRememberFormat;
+        if (freshArc && freshArc.autoGenerationConfig.defaultFormat === null) {
+          await storyArcRepo.updateWithVersion(freshArc.id, freshArc.currentVersion, {
+            autoGenerationConfig: {
+              ...freshArc.autoGenerationConfig,
+              defaultFormat: resolvedFormat,
+            },
+          });
+        }
+      }
 
       await tx.auditLogs.create({
         userId,

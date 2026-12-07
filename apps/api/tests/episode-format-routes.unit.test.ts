@@ -320,7 +320,7 @@ function createApiFormatHarness() {
 }
 
 describe("Episode API multi-format validation and dispatch routes", () => {
-  it("accepts all 7 canonical formats via outputFormat and defaults omitted format to audio_drama", async () => {
+  it("accepts all 7 canonical formats via outputFormat and defaults omitted format to novel_prose", async () => {
     const h = createApiFormatHarness();
 
     for (const fmt of CANONICAL_EPISODE_FORMAT_IDS) {
@@ -376,8 +376,8 @@ describe("Episode API multi-format validation and dispatch routes", () => {
       },
     });
     expect(defaultCreate.status).toBe(201);
-    expect(defaultCreate.body.data?.format).toBe("audio_drama");
-    expect(defaultCreate.body.data?.outputFormat).toBe("audio_drama");
+    expect(defaultCreate.body.data?.format).toBe("novel_prose");
+    expect(defaultCreate.body.data?.outputFormat).toBe("novel_prose");
   });
 
   it("rejects invalid and conflicting format inputs without silent fallback", async () => {

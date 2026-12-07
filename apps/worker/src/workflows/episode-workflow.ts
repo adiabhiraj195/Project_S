@@ -42,6 +42,7 @@ import {
 } from "@story-engine/shared";
 import { z } from "zod";
 import type { GenerationWorkflowExecutor } from "../processors/generation-processor.js";
+import { PROVISIONAL_SYSTEM_EPISODE_FORMAT } from "./director/production-preferences.js";
 import {
   buildRevisionInstructions,
   checkContinuityStep,
@@ -935,7 +936,9 @@ export class EpisodeWorkflowExecutor implements GenerationWorkflowExecutor {
       return jobCheck.data;
     }
 
-    return runResolved ?? "audio_drama";
+    // Explicit documented provisional system fallback when workflow is invoked directly without format.
+    // Creator-facing Creative Director turns never stamp this onto StoryConcept or CreativeBrief.
+    return runResolved ?? PROVISIONAL_SYSTEM_EPISODE_FORMAT;
   }
 
   private buildInitialRawRequest(
@@ -1082,7 +1085,9 @@ export class EpisodeWorkflowExecutor implements GenerationWorkflowExecutor {
         }
 
         const resolvedOutputFormat =
-          graphOutput.outputFormat ?? graphOutput.request?.outputFormat ?? "audio_drama";
+          graphOutput.outputFormat ??
+          graphOutput.request?.outputFormat ??
+          PROVISIONAL_SYSTEM_EPISODE_FORMAT;
 
         const commonMeta = {
           checkpointRef: params.run.threadId,

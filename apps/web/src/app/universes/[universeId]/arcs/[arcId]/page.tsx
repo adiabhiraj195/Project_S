@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useParams, useRouter, useSearchParams } from "next/navigation";
+import { useParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useMemo, useState, type SyntheticEvent } from "react";
 import type { OutputFormat } from "@story-engine/contracts";
 import { AppShell } from "../../../../../components/AppShell";
@@ -23,6 +23,7 @@ import { ArcRoadmapTab } from "../../../../../components/arc/ArcRoadmapTab";
 import { RejectDraftDialog } from "../../../../../components/universe/RejectDraftDialog";
 import { ApiClientError, apiClient } from "../../../../../lib/api-client";
 import { getEpisodeFormatOptions } from "../../../../../lib/episode-formats";
+import { useUrlSearchParamState } from "../../../../../lib/use-url-search-param-state";
 import type {
   CharacterDto,
   EpisodeDto,
@@ -38,28 +39,19 @@ import type {
 type ArcTab = "overview" | "phases" | "journeys" | "roadmap" | "versions";
 const VALID_ARC_TABS = new Set<ArcTab>(["overview", "phases", "journeys", "roadmap", "versions"]);
 
+const resolveArcTab = (raw: string | null): ArcTab =>
+  raw && VALID_ARC_TABS.has(raw as ArcTab) ? (raw as ArcTab) : "overview";
+
 function StoryArcWorkspaceContent() {
   const { user, loading: authLoading } = useRequireAuth();
   const params = useParams<{ universeId: string; arcId: string }>();
-  const router = useRouter();
-  const searchParams = useSearchParams();
   const universeId = params.universeId;
   const arcId = params.arcId;
 
-  const urlTab = searchParams.get("tab") as ArcTab | null;
-  const [tab, setTab] = useState<ArcTab>(
-    urlTab && VALID_ARC_TABS.has(urlTab) ? urlTab : "overview",
-  );
-
-  useEffect(() => {
-    if (urlTab && VALID_ARC_TABS.has(urlTab) && urlTab !== tab) {
-      setTab(urlTab);
-    }
-  }, [urlTab, tab]);
+  const [tab, setTab] = useUrlSearchParamState<ArcTab>("tab", resolveArcTab);
 
   const handleSelectTab = (nextTab: ArcTab) => {
-    setTab(nextTab);
-    router.replace(`/universes/${universeId}/arcs/${arcId}?tab=${nextTab}`, { scroll: false });
+    setTab(nextTab, `/universes/${universeId}/arcs/${arcId}?tab=${nextTab}`);
   };
 
   const [universe, setUniverse] = useState<UniverseDto | null>(null);
@@ -75,8 +67,8 @@ function StoryArcWorkspaceContent() {
   const [editName, setEditName] = useState("");
   const [editSynopsis, setEditSynopsis] = useState("");
   const [autoEnabled, setAutoEnabled] = useState(false);
-  const [autoFormat, setAutoFormat] = useState<OutputFormat>("audio_drama");
-  const [autoDuration, setAutoDuration] = useState(7);
+  const [autoFormat, setAutoFormat] = useState<OutputFormat | "">("");
+  const [autoDuration, setAutoDuration] = useState<number | "">("");
   const [autoMaxPending, setAutoMaxPending] = useState(1);
   const [changeSummary, setChangeSummary] = useState("");
   const [expandedVersionId, setExpandedVersionId] = useState<string | null>(null);
@@ -106,8 +98,8 @@ function StoryArcWorkspaceContent() {
       setEditName(a.name);
       setEditSynopsis(a.synopsis);
       setAutoEnabled(a.autoGenerationConfig.enabled);
-      setAutoFormat(a.autoGenerationConfig.defaultFormat);
-      setAutoDuration(a.autoGenerationConfig.defaultDurationMinutes);
+      setAutoFormat(a.autoGenerationConfig.defaultFormat ?? "");
+      setAutoDuration(a.autoGenerationConfig.defaultDurationMinutes ?? "");
       setAutoMaxPending(a.autoGenerationConfig.maxPendingDrafts);
       setPhases(ph);
       setRoadmap(rm);
@@ -159,8 +151,8 @@ function StoryArcWorkspaceContent() {
         autoGenerationConfig: {
           enabled: autoEnabled,
           approvalPolicy: "review_required",
-          defaultFormat: autoFormat,
-          defaultDurationMinutes: autoDuration,
+          defaultFormat: autoFormat || null,
+          defaultDurationMinutes: typeof autoDuration === "number" ? autoDuration : null,
           maxPendingDrafts: autoMaxPending,
         },
         expectedVersion: arc.currentVersion,
@@ -478,10 +470,11 @@ function StoryArcWorkspaceContent() {
                     <select
                       id="auto-format"
                       value={autoFormat}
-                      onChange={(e) => setAutoFormat(e.target.value as OutputFormat)}
+                      onChange={(e) => setAutoFormat((e.target.value || "") as OutputFormat | "")}
                       className="mt-1 w-full rounded-lg border border-borderSubtle bg-surface px-2.5 py-1.5 text-xs text-white"
                     >
-                      {getEpisodeFormatOptions(autoFormat).map((option) => (
+                      <option value="">Ask before generating (Default: Novel-style prose)</option>
+                      {getEpisodeFormatOptions(autoFormat || undefined).map((option) => (
                         <option key={option.id} value={option.id}>
                           {option.displayName}
                         </option>
@@ -497,9 +490,12 @@ function StoryArcWorkspaceContent() {
                       type="number"
                       min={1}
                       max={60}
+                      placeholder="Undecided"
                       value={autoDuration}
-                      onChange={(e) => setAutoDuration(Number(e.target.value))}
-                      className="mt-1 w-full rounded-lg border border-borderSubtle bg-surface px-2.5 py-1.5 text-xs text-white"
+                      onChange={(e) =>
+                        setAutoDuration(e.target.value ? Number(e.target.value) : "")
+                      }
+                      className="mt-1 w-full rounded-lg border border-borderSubtle bg-surface px-2.5 py-1.5 text-xs text-white placeholder-slate-500"
                     />
                   </div>
                   <div>
@@ -633,8 +629,11 @@ function StoryArcWorkspaceContent() {
                 <p className="text-slate-400">No milestones planned yet.</p>
               ) : (
                 <div className="space-y-2.5">
-                  {draftPlan?.milestones?.map((m) => (
-                    <div key={m.id} className="rounded-xl border border-borderSubtle bg-canvas p-4">
+                  {draftPlan?.milestones?.map((m, idx) => (
+                    <div
+                      key={`${m.id}-${idx}`}
+                      className="rounded-xl border border-borderSubtle bg-canvas p-4"
+                    >
                       <p className="font-semibold text-white">
                         {m.sequence}. {m.title}
                       </p>
@@ -657,9 +656,9 @@ function StoryArcWorkspaceContent() {
                 <p className="text-slate-400">No character journeys planned yet.</p>
               ) : (
                 <div className="grid gap-4 md:grid-cols-2">
-                  {draftPlan?.characterJourneys?.map((j) => (
+                  {draftPlan?.characterJourneys?.map((j, idx) => (
                     <div
-                      key={j.characterId}
+                      key={`${j.characterId}-${idx}`}
                       className="rounded-xl border border-borderSubtle bg-canvas p-4"
                     >
                       <h3 className="font-semibold text-white">
@@ -705,9 +704,9 @@ function StoryArcWorkspaceContent() {
                 </div>
               ) : draftPlan?.unresolvedPlotThreads && draftPlan.unresolvedPlotThreads.length > 0 ? (
                 <div className="space-y-2.5">
-                  {draftPlan.unresolvedPlotThreads.map((pt) => (
+                  {draftPlan.unresolvedPlotThreads.map((pt, idx) => (
                     <div
-                      key={pt.id}
+                      key={`${pt.id}-${idx}`}
                       className="rounded-xl border border-amber-500/30 bg-amber-950/20 p-4"
                     >
                       <span className="font-semibold text-white">◇ {pt.title}</span>
@@ -727,6 +726,9 @@ function StoryArcWorkspaceContent() {
             universeId={universeId}
             arcId={arc.id}
             arcStatus={arc.status}
+            arcVersion={arc.currentVersion}
+            autoGenerationConfig={arc.autoGenerationConfig}
+            defaultFormat={arc.autoGenerationConfig.defaultFormat}
             items={roadmap}
             episodes={episodes}
             characters={characters}

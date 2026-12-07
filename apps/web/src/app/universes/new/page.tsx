@@ -20,8 +20,8 @@ export default function NewUniversePage() {
   const [genre, setGenre] = useState("");
   const [subgenresText, setSubgenresText] = useState("");
   const [tone, setTone] = useState("");
-  const [targetAudience, setTargetAudience] = useState("Adult");
-  const [ageRating, setAgeRating] = useState("PG-13");
+  const [targetAudience, setTargetAudience] = useState("");
+  const [ageRating, setAgeRating] = useState("");
   const [exclusionsText, setExclusionsText] = useState("");
   const [concept, setConcept] = useState("");
   const [inspiration, setInspiration] = useState("");
@@ -53,9 +53,9 @@ export default function NewUniversePage() {
         genre: genre.trim(),
         subgenres,
         tone: tone.trim(),
-        targetAudience: targetAudience.trim(),
+        targetAudience: targetAudience.trim() || null,
         contentBoundaries: {
-          ageRating: ageRating.trim() || "PG-13",
+          ageRating: ageRating.trim() || null,
           exclusions,
         },
       });
@@ -72,9 +72,9 @@ export default function NewUniversePage() {
         genre: genre.trim(),
         subgenres,
         tone: tone.trim(),
-        targetAudience: targetAudience.trim(),
+        targetAudience: targetAudience.trim() || null,
         contentBoundaries: {
-          ageRating: ageRating.trim() || "PG-13",
+          ageRating: ageRating.trim() || null,
           exclusions,
         },
         ...(inspiration.trim() ? { inspiration: inspiration.trim() } : {}),
@@ -271,21 +271,21 @@ export default function NewUniversePage() {
                   required
                   value={tone}
                   onChange={(e) => setTone(e.target.value)}
-                  placeholder="e.g., Atmospheric, tense, intimate audio noir"
+                  placeholder="e.g., Atmospheric, tense, intimate, character-driven"
                   className="mt-1.5 w-full rounded-lg border border-borderSubtle bg-canvas px-3.5 py-2 text-sm text-white placeholder-slate-500"
                 />
               </div>
 
               <div>
                 <label htmlFor="u-audience" className="block text-sm font-medium text-slate-200">
-                  Target Audience
+                  Target Audience (optional)
                 </label>
                 <input
                   id="u-audience"
-                  required
                   value={targetAudience}
                   onChange={(e) => setTargetAudience(e.target.value)}
-                  className="mt-1.5 w-full rounded-lg border border-borderSubtle bg-canvas px-3.5 py-2 text-sm text-white"
+                  placeholder="Undecided / leave blank unless specified"
+                  className="mt-1.5 w-full rounded-lg border border-borderSubtle bg-canvas px-3.5 py-2 text-sm text-white placeholder-slate-500"
                 />
               </div>
 
@@ -297,7 +297,7 @@ export default function NewUniversePage() {
                   id="u-subgenres"
                   value={subgenresText}
                   onChange={(e) => setSubgenresText(e.target.value)}
-                  placeholder="Audio Drama, Slow Burn, Folk Gothic"
+                  placeholder="Slow Burn, Folk Gothic, Investigative Mystery"
                   className="mt-1.5 w-full rounded-lg border border-borderSubtle bg-canvas px-3.5 py-2 text-sm text-white placeholder-slate-500"
                 />
               </div>
@@ -305,13 +305,14 @@ export default function NewUniversePage() {
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label htmlFor="u-rating" className="block text-sm font-medium text-slate-200">
-                    Age Rating
+                    Age Rating (optional)
                   </label>
                   <input
                     id="u-rating"
                     value={ageRating}
                     onChange={(e) => setAgeRating(e.target.value)}
-                    className="mt-1.5 w-full rounded-lg border border-borderSubtle bg-canvas px-3.5 py-2 text-sm text-white"
+                    placeholder="Undecided (e.g., PG-13, TV-14)"
+                    className="mt-1.5 w-full rounded-lg border border-borderSubtle bg-canvas px-3.5 py-2 text-sm text-white placeholder-slate-500"
                   />
                 </div>
                 <div>

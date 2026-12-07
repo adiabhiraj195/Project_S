@@ -1,5 +1,7 @@
 import {
+  changeImpactReportSchema,
   creativeBriefSchema,
+  proposedChangeOperationSchema,
   sessionCreativeStateSchema,
   type CreativeBrief,
   type CreativeDecisionStatus,
@@ -13,6 +15,9 @@ import {
   type CreationSessionStatus,
   type CreationStage,
   type SessionCreativeState,
+  type StoryChangePlanStatus,
+  type StoryDependencyProvenance,
+  type StoryDependencyStatus,
 } from "@story-engine/contracts";
 import type {
   CreationAnalyticsEventEntity,
@@ -25,6 +30,11 @@ import type {
   CreationMessageRepository,
   CreationSessionEntity,
   CreationSessionRepository,
+  StoryChangePlanEntity,
+  StoryChangePlanRepository,
+  StoryDependencyEntity,
+  StoryDependencyRepository,
+  StoryDependencyUpsertInput,
   UniverseCreationAuthorizationEntity,
   UniverseCreationAuthorizationRepository,
 } from "@story-engine/domain";
@@ -36,6 +46,8 @@ import {
   type CreationDecision,
   type CreationMessage,
   type CreationSession,
+  type StoryChangePlan,
+  type StoryDependency,
   type UniverseCreationAuthorization,
 } from "../client.js";
 import type { DbClient } from "./mappers.js";
@@ -127,6 +139,69 @@ function mapCreationDecisionRow(row: CreationDecision): CreationDecisionEntity {
     revision: row.revision,
     artifactType: row.artifactType ?? null,
     artifactRevision: row.artifactRevision ?? null,
+    sourceMessageId: row.sourceMessageId ?? null,
+    confidence: row.confidence ?? null,
+    relatedDecisionIds: asStringArray(row.relatedDecisionIds),
+    supersededByDecisionId: row.supersededByDecisionId ?? null,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
+function mapStoryDependencyRow(row: StoryDependency): StoryDependencyEntity {
+  return {
+    id: row.id,
+    sessionId: row.sessionId,
+    dependencyKey: row.dependencyKey,
+    sourceType: row.sourceType,
+    sourceId: row.sourceId,
+    sourceField: row.sourceField,
+    targetType: row.targetType,
+    targetId: row.targetId,
+    targetField: row.targetField,
+    dependencyType: row.dependencyType,
+    description: row.description,
+    provenance: row.provenance,
+    confidence: row.confidence,
+    status: row.status,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
+function mapStoryChangePlanRow(row: StoryChangePlan): StoryChangePlanEntity {
+  const parsedImpact = changeImpactReportSchema.safeParse(row.impactReport);
+  const impactReport = parsedImpact.success
+    ? parsedImpact.data
+    : {
+        requestedChangeSummary: row.summary,
+        scope: row.scope,
+        impacts: [],
+        canonConflicts: [],
+        rejectedDirectionConflicts: [],
+        approvedEpisodeWarnings: [],
+        requiresConfirmation: true,
+      };
+  const rawOps = Array.isArray(row.operations) ? row.operations : [];
+  const operations = rawOps
+    .map((item) => proposedChangeOperationSchema.safeParse(item))
+    .filter((res) => res.success)
+    .map((res) => res.data);
+
+  return {
+    id: row.id,
+    sessionId: row.sessionId,
+    title: row.title,
+    summary: row.summary,
+    creativeRationale: row.creativeRationale,
+    tradeoffs: asStringArray(row.tradeoffs),
+    scope: row.scope,
+    status: row.status,
+    impactReport,
+    operations,
+    sourceMessageId: row.sourceMessageId ?? null,
+    approvedMessageId: row.approvedMessageId ?? null,
+    executionSummary: row.executionSummary ?? null,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };
@@ -595,6 +670,15 @@ export class PrismaCreationAnalyticsRepository implements CreationAnalyticsRepos
   }
 }
 
+const UUID_COLUMN_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function sanitizeOptionalUuid(value: string | null | undefined): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return UUID_COLUMN_REGEX.test(trimmed) ? trimmed : null;
+}
+
 export class PrismaCreationDecisionRepository implements CreationDecisionRepository {
   constructor(private readonly db: DbClient) {}
 
@@ -636,7 +720,12 @@ export class PrismaCreationDecisionRepository implements CreationDecisionReposit
     if (existing) {
       const isExistingUserProtected =
         existing.status === "user_approved" || existing.status === "user_established";
-      if (isExistingUserProtected && update.origin !== "user" && update.status !== "user_approved") {
+      if (
+        isExistingUserProtected &&
+        update.origin !== "user" &&
+        update.status !== "user_approved" &&
+        update.status !== "superseded"
+      ) {
         return mapCreationDecisionRow(existing);
       }
       if (existing.status === "user_rejected" && !update.allowOverrideRejected) {
@@ -661,6 +750,16 @@ export class PrismaCreationDecisionRepository implements CreationDecisionReposit
           ...(update.artifactRevision !== undefined
             ? { artifactRevision: update.artifactRevision }
             : {}),
+          ...(update.sourceMessageId !== undefined
+            ? { sourceMessageId: sanitizeOptionalUuid(update.sourceMessageId) }
+            : {}),
+          ...(update.confidence !== undefined ? { confidence: update.confidence } : {}),
+          ...(update.relatedDecisionIds !== undefined
+            ? { relatedDecisionIds: toJsonValue(update.relatedDecisionIds) }
+            : {}),
+          ...(update.supersededByDecisionId !== undefined
+            ? { supersededByDecisionId: sanitizeOptionalUuid(update.supersededByDecisionId) }
+            : {}),
           ...(changed ? { revision: { increment: 1 } } : {}),
         },
       });
@@ -680,6 +779,10 @@ export class PrismaCreationDecisionRepository implements CreationDecisionReposit
         revision: 1,
         artifactType: update.artifactType ?? null,
         artifactRevision: update.artifactRevision ?? null,
+        sourceMessageId: sanitizeOptionalUuid(update.sourceMessageId),
+        confidence: update.confidence ?? null,
+        relatedDecisionIds: toJsonValue(update.relatedDecisionIds ?? []),
+        supersededByDecisionId: sanitizeOptionalUuid(update.supersededByDecisionId),
       },
     });
     return mapCreationDecisionRow(row);
@@ -694,6 +797,32 @@ export class PrismaCreationDecisionRepository implements CreationDecisionReposit
       results.push(await this.upsertDecision(sessionId, item));
     }
     return results;
+  }
+
+  async supersedeDecision(
+    sessionId: string,
+    decisionId: string,
+    supersededByDecisionId: string | null,
+  ): Promise<CreationDecisionEntity | null> {
+    const existing = await this.db.creationDecision.findUnique({
+      where: { id: decisionId },
+    });
+    if (!existing || existing.sessionId !== sessionId) {
+      return null;
+    }
+    const historicalKey = existing.decisionKey.includes(":superseded:")
+      ? existing.decisionKey
+      : `${normalizeDecisionTopicSlug(existing.topic)}:superseded:${existing.revision}:${existing.id.slice(0, 8)}`;
+    const updated = await this.db.creationDecision.update({
+      where: { id: decisionId },
+      data: {
+        status: "superseded",
+        decisionKey: historicalKey,
+        supersededByDecisionId: sanitizeOptionalUuid(supersededByDecisionId),
+        revision: { increment: 1 },
+      },
+    });
+    return mapCreationDecisionRow(updated);
   }
 }
 
@@ -817,5 +946,189 @@ export class PrismaUniverseCreationAuthorizationRepository
       },
     });
     return mapUniverseAuthorizationRow(row);
+  }
+}
+
+export class PrismaStoryDependencyRepository implements StoryDependencyRepository {
+  constructor(private readonly db: DbClient) {}
+
+  async listBySession(
+    sessionId: string,
+    filters?: { status?: StoryDependencyStatus; provenance?: StoryDependencyProvenance },
+  ): Promise<StoryDependencyEntity[]> {
+    const rows = await this.db.storyDependency.findMany({
+      where: {
+        sessionId,
+        ...(filters?.status ? { status: filters.status } : {}),
+        ...(filters?.provenance ? { provenance: filters.provenance } : {}),
+      },
+      orderBy: [{ updatedAt: "desc" }, { id: "asc" }],
+    });
+    return rows.map(mapStoryDependencyRow);
+  }
+
+  async upsertMany(
+    sessionId: string,
+    dependencies: StoryDependencyUpsertInput[],
+  ): Promise<StoryDependencyEntity[]> {
+    const results: StoryDependencyEntity[] = [];
+    for (const dep of dependencies) {
+      const row = await this.db.storyDependency.upsert({
+        where: {
+          sessionId_dependencyKey: {
+            sessionId,
+            dependencyKey: dep.dependencyKey,
+          },
+        },
+        update: {
+          sourceType: dep.sourceType,
+          sourceId: dep.sourceId,
+          sourceField: dep.sourceField ?? "",
+          targetType: dep.targetType,
+          targetId: dep.targetId,
+          targetField: dep.targetField ?? "",
+          dependencyType: dep.dependencyType,
+          description: dep.description,
+          provenance: dep.provenance ?? "deterministic",
+          confidence: dep.confidence ?? 1,
+          status: dep.status ?? "active",
+        },
+        create: {
+          sessionId,
+          dependencyKey: dep.dependencyKey,
+          sourceType: dep.sourceType,
+          sourceId: dep.sourceId,
+          sourceField: dep.sourceField ?? "",
+          targetType: dep.targetType,
+          targetId: dep.targetId,
+          targetField: dep.targetField ?? "",
+          dependencyType: dep.dependencyType,
+          description: dep.description,
+          provenance: dep.provenance ?? "deterministic",
+          confidence: dep.confidence ?? 1,
+          status: dep.status ?? "active",
+        },
+      });
+      results.push(mapStoryDependencyRow(row));
+    }
+    return results;
+  }
+
+  async markStaleForSource(
+    sessionId: string,
+    sourceType: string,
+    sourceId: string,
+    exceptKeys?: string[],
+  ): Promise<void> {
+    await this.db.storyDependency.updateMany({
+      where: {
+        sessionId,
+        sourceType,
+        sourceId,
+        status: "active",
+        ...(exceptKeys && exceptKeys.length > 0 ? { dependencyKey: { notIn: exceptKeys } } : {}),
+      },
+      data: { status: "stale" },
+    });
+  }
+}
+
+export class PrismaStoryChangePlanRepository implements StoryChangePlanRepository {
+  constructor(private readonly db: DbClient) {}
+
+  async create(input: {
+    sessionId: string;
+    title: string;
+    summary: string;
+    creativeRationale: string;
+    tradeoffs?: string[];
+    scope: StoryChangePlanEntity["scope"];
+    status?: StoryChangePlanStatus;
+    impactReport: StoryChangePlanEntity["impactReport"];
+    operations: StoryChangePlanEntity["operations"];
+    sourceMessageId?: string | null;
+  }): Promise<StoryChangePlanEntity> {
+    const row = await this.db.storyChangePlan.create({
+      data: {
+        sessionId: input.sessionId,
+        title: input.title,
+        summary: input.summary,
+        creativeRationale: input.creativeRationale,
+        tradeoffs: toJsonValue(input.tradeoffs ?? []),
+        scope: input.scope,
+        status: input.status ?? "proposed",
+        impactReport: toJsonValue(input.impactReport),
+        operations: toJsonValue(input.operations),
+        sourceMessageId: sanitizeOptionalUuid(input.sourceMessageId),
+      },
+    });
+    return mapStoryChangePlanRow(row);
+  }
+
+  async findById(planId: string): Promise<StoryChangePlanEntity | null> {
+    const row = await this.db.storyChangePlan.findUnique({ where: { id: planId } });
+    return row ? mapStoryChangePlanRow(row) : null;
+  }
+
+  async findPendingBySession(sessionId: string): Promise<StoryChangePlanEntity | null> {
+    const row = await this.db.storyChangePlan.findFirst({
+      where: {
+        sessionId,
+        status: { in: ["proposed", "approved", "executing"] },
+      },
+      orderBy: [{ updatedAt: "desc" }],
+    });
+    return row ? mapStoryChangePlanRow(row) : null;
+  }
+
+  async listBySession(
+    sessionId: string,
+    filters?: { status?: StoryChangePlanStatus; limit?: number },
+  ): Promise<StoryChangePlanEntity[]> {
+    const rows = await this.db.storyChangePlan.findMany({
+      where: {
+        sessionId,
+        ...(filters?.status ? { status: filters.status } : {}),
+      },
+      orderBy: [{ updatedAt: "desc" }],
+      ...(filters?.limit ? { take: filters.limit } : {}),
+    });
+    return rows.map(mapStoryChangePlanRow);
+  }
+
+  async updateStatus(
+    planId: string,
+    data: Partial<{
+      status: StoryChangePlanStatus;
+      approvedMessageId: string | null;
+      executionSummary: string | null;
+      operations: StoryChangePlanEntity["operations"];
+    }>,
+  ): Promise<StoryChangePlanEntity> {
+    const row = await this.db.storyChangePlan.update({
+      where: { id: planId },
+      data: {
+        ...(data.status !== undefined ? { status: data.status } : {}),
+        ...(data.approvedMessageId !== undefined
+          ? { approvedMessageId: sanitizeOptionalUuid(data.approvedMessageId) }
+          : {}),
+        ...(data.executionSummary !== undefined
+          ? { executionSummary: data.executionSummary }
+          : {}),
+        ...(data.operations !== undefined ? { operations: toJsonValue(data.operations) } : {}),
+      },
+    });
+    return mapStoryChangePlanRow(row);
+  }
+
+  async markPendingSuperseded(sessionId: string, exceptPlanId?: string): Promise<void> {
+    await this.db.storyChangePlan.updateMany({
+      where: {
+        sessionId,
+        status: "proposed",
+        ...(exceptPlanId ? { id: { not: exceptPlanId } } : {}),
+      },
+      data: { status: "superseded" },
+    });
   }
 }

@@ -78,12 +78,12 @@ describe("Episode format contracts and schemas", () => {
       userId: USER_ID,
       prompt: "Write this episode.",
     });
-    expect(req.outputFormat).toBe("audio_drama");
-    expect(req.format).toBe("audio_drama");
+    expect(req.outputFormat).toBe("novel_prose");
+    expect(req.format).toBe("novel_prose");
 
     const createReq = createEpisodeRequestSchema.parse({ title: "Default Format Ep" });
-    expect(createReq.outputFormat).toBe("audio_drama");
-    expect(createReq.format).toBe("audio_drama");
+    expect(createReq.outputFormat).toBe("novel_prose");
+    expect(createReq.format).toBe("novel_prose");
   });
 
   it("rejects invalid formats and conflicting format vs outputFormat values without fallback", () => {

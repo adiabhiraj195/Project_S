@@ -72,8 +72,8 @@ export class StoryArcService {
         autoGenerationConfig: input.autoGenerationConfig ?? {
           enabled: false,
           approvalPolicy: "review_required",
-          defaultFormat: "audio_drama",
-          defaultDurationMinutes: 7,
+          defaultFormat: null,
+          defaultDurationMinutes: null,
           maxPendingDrafts: 1,
         },
         status: "draft",

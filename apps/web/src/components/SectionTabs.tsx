@@ -21,16 +21,29 @@ export function SectionTabs<T extends string>({
   ariaLabel: string;
   idPrefix?: string;
 }) {
+  const tablistRef = useRef<HTMLDivElement | null>(null);
   const buttonRefs = useRef<Array<HTMLButtonElement | null>>([]);
+
+  const scrollTabIntoView = (btn: HTMLButtonElement | null) => {
+    const list = tablistRef.current;
+    if (!btn || !list) return;
+    const listRect = list.getBoundingClientRect();
+    const btnRect = btn.getBoundingClientRect();
+    if (btnRect.left < listRect.left) {
+      list.scrollLeft += btnRect.left - listRect.left;
+    } else if (btnRect.right > listRect.right) {
+      list.scrollLeft += btnRect.right - listRect.right;
+    }
+  };
 
   const selectByIndex = (idx: number) => {
     const target = tabs[idx];
     if (!target) return;
     onSelect(target.id);
-    const btn = buttonRefs.current[idx];
+    const btn = buttonRefs.current[idx] ?? null;
     if (btn) {
-      btn.focus();
-      btn.scrollIntoView({ block: "nearest", inline: "nearest" });
+      btn.focus({ preventScroll: true });
+      scrollTabIntoView(btn);
     }
   };
 
@@ -52,7 +65,7 @@ export function SectionTabs<T extends string>({
 
   return (
     <div className="mt-6 border-b border-borderSubtle">
-      <div role="tablist" aria-label={ariaLabel} className="studio-tablist">
+      <div ref={tablistRef} role="tablist" aria-label={ariaLabel} className="studio-tablist">
         {tabs.map((item, idx) => {
           const selected = activeTab === item.id;
           return (
@@ -67,8 +80,9 @@ export function SectionTabs<T extends string>({
               tabIndex={selected ? 0 : -1}
               aria-selected={selected}
               onClick={(e) => {
+                const btn = e.currentTarget;
                 onSelect(item.id);
-                e.currentTarget.scrollIntoView({ block: "nearest", inline: "nearest" });
+                scrollTabIntoView(btn);
               }}
               onKeyDown={(e) => handleKeyDown(e, idx)}
               className="studio-tab inline-flex items-center gap-2"

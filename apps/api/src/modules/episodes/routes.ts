@@ -63,11 +63,12 @@ async function dispatchEpisodeGenerationRun(params: {
     throw new ConflictError("Universe must be approved before generating an episode.");
   }
 
+  let arc: Awaited<ReturnType<StoryArcService["getOwnedArc"]>> | null = null;
   if (episode.type === "arc_dependent") {
     if (!episode.storyArcId) {
       throw new ConflictError("Arc-dependent episode must reference a story arc.");
     }
-    const arc = await params.storyArcService.getOwnedArc(params.userId, episode.storyArcId);
+    arc = await params.storyArcService.getOwnedArc(params.userId, episode.storyArcId);
     if (arc.status !== "approved" && arc.status !== "active") {
       throw new ConflictError(
         `Story arc must be approved or active before generating episodes (current status: '${arc.status}').`,
@@ -89,7 +90,12 @@ async function dispatchEpisodeGenerationRun(params: {
     }
   }
 
-  const requestedFormat = params.body.outputFormat ?? params.body.format ?? episode.format;
+  const explicitRequestFormat = params.body.outputFormat ?? params.body.format;
+  const requestedFormat =
+    explicitRequestFormat ??
+    (episode.type === "arc_dependent" && arc?.autoGenerationConfig.defaultFormat
+      ? arc.autoGenerationConfig.defaultFormat
+      : episode.format);
 
   const fullInput: Record<string, unknown> = {
     universeId: episode.universeId,
@@ -176,8 +182,14 @@ export function createEpisodesRouter(params: {
     asyncHandler(async (req, res) => {
       const { user } = getAuthContext(req);
       const universeId = parseUuidParam(req.params["universeId"], "universeId");
+      const rawBody =
+        req.body && typeof req.body === "object" ? (req.body as Record<string, unknown>) : {};
+      const explicitFormatProvided =
+        rawBody["format"] !== undefined || rawBody["outputFormat"] !== undefined;
       const input = parseWithSchema(createEpisodeRequestSchema, req.body);
-      const episode = await params.episodeService.createEpisode(user.id, universeId, input);
+      const episode = await params.episodeService.createEpisode(user.id, universeId, input, {
+        explicitFormatProvided,
+      });
       res.status(201).json({ data: episode });
     }),
   );

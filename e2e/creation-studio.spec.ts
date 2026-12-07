@@ -85,8 +85,13 @@ test("full conversational Story Creation Studio lifecycle from idea spark to Uni
     timeout: 35_000,
   });
 
-  // 10. Approve Arc -> Episode 1 builds automatically without manual episode form
+  // 10. Approve Arc -> Format dialog asks before generating Episode 1 (Novel-style prose default)
   await page.getByRole("button", { name: "Approve Arc & Build Episode 1" }).click();
+  await expect(
+    page.getByRole("heading", { name: "Choose Episode Format for This Arc" }),
+  ).toBeVisible();
+  await expect(page.getByRole("radio", { name: /Novel-style prose/i })).toBeChecked();
+  await page.getByRole("dialog").getByRole("button", { name: "Approve Arc & Build Episode 1" }).click();
   await expect(page.getByRole("button", { name: "Approve & Publish Episode" })).toBeVisible({
     timeout: 45_000,
   });

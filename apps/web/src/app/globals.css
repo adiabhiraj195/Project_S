@@ -103,9 +103,14 @@ p {
   font-weight: 500;
   color: #94a3b8;
   border-radius: 0.5rem 0.5rem 0 0;
-  transition:
-    color 150ms ease,
-    background-color 150ms ease;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .studio-tab {
+    transition:
+      color 150ms ease,
+      background-color 150ms ease;
+  }
 }
 
 .studio-tab:hover:not([aria-selected="true"]) {

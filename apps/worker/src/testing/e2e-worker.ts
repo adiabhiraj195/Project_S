@@ -511,7 +511,7 @@ function buildDeterministicE2EResponses(
       const outputFormatMatch = request.userPrompt.match(/"outputFormat":\s*"([a-z_]+)"/);
       const formatMatch =
         outputFormatMatch ?? request.userPrompt.match(/"format":\s*"([a-z_]+)"/);
-      const detectedFormat = untrustedTargetFormat || formatMatch?.[1] || "audio_drama";
+      const detectedFormat = untrustedTargetFormat || formatMatch?.[1] || "novel_prose";
       const narWords = Math.max(20, Math.round(targetWords * 0.45));
       const dlgAWords = Math.max(15, Math.round((targetWords - narWords) * 0.55));
       const dlgBWords = Math.max(15, targetWords - narWords - dlgAWords);
@@ -1279,22 +1279,18 @@ function buildDeterministicE2EResponses(
           rawText && !isNaN(rawText.length) && !lower.includes("you decide")
             ? rawText
             : "Lighthouse keepers guard mist-veiled basalt islands with harmonic lenses when phantom echoes fracture every compass.",
-        genre: lower.includes("sci-fi")
-          ? "Sci-Fi Noir"
+        genre: lower.includes("sci-fi") || lower.includes("science fiction")
+          ? "Science Fiction Mystery"
           : lower.includes("fantasy")
             ? "Gaslamp Fantasy"
             : "Speculative Mystery",
-        subgenres: ["Audio Drama", "Atmospheric Thriller"],
-        tone: lower.includes("darker") ? "Dark and tense" : "Atmospheric and suspenseful",
-        targetAudience: "Adult",
+        subgenres: ["Investigative Mystery", "Atmospheric Thriller"],
+        tone: lower.includes("darker") ? "Dark and tense" : "Suspenseful and character-driven",
         settingSummary: "Basalt volcanic islands connected by brass resonance lighthouses.",
         protagonistConcept: "Chief Lighthouse Keeper Mara Vance, meticulous acoustic technician.",
         antagonistConcept: "A sunken resonance beacon broadcasting fractured memories.",
         centralConflict: "An unauthorized phantom signal lures ships into the shoals.",
         themes: ["Memory", "Duty", "Truth beneath fog"],
-        requestedFormat: "audio_drama",
-        requestedDurationMinutes: 7,
-        targetEpisodeCount: 5,
         explicitUserConstraints: rawText ? [rawText] : [],
         delegatedDimensions: lower.includes("you decide")
           ? ["genre", "tone", "protagonist", "setting"]
@@ -1340,10 +1336,10 @@ function buildDeterministicE2EResponses(
           premise:
             "Lighthouse keepers guard treacherous maritime lanes with tuned glass resonators until an unauthorized phantom broadcast threatens to shatter every beacon.",
           genre: "Speculative Mystery",
-          subgenres: ["Audio Noir", "Maritime Suspense"],
+          subgenres: ["Investigative Mystery", "Maritime Suspense"],
           tone: "Atmospheric and suspenseful",
-          targetAudience: "Adult",
-          contentBoundaries: { ageRating: "TV-14", exclusions: ["Graphic gore"] },
+          targetAudience: null,
+          contentBoundaries: { ageRating: null, exclusions: ["Graphic gore"] },
           settingHook: "Seven volcanic sea-stacks connected by brass harmonic lighthouses.",
           protagonistHook:
             "Mara Vance, Chief Keeper of North Spire who hears dissonance no instrument logs.",
@@ -1351,8 +1347,9 @@ function buildDeterministicE2EResponses(
           episode1Hook:
             "During midnight watch, a shattered glass resonator replays a sailor's lost distress call from ten years ago.",
           themes: ["Memory", "Legacy", "Watchfulness"],
-          targetFormat: "audio_drama",
-          targetDurationMinutes: 7,
+          targetFormat: null,
+          targetDurationMinutes: null,
+          targetEpisodeCount: null,
         },
         assistantMessage:
           "I've synthesized the **Tideglass Archipelago** Story Concept. Inspect the title, hooks, and boundaries on the right — edit anything inline, ask me for tweaks, or approve to prepare your Universe Creation Brief.",
@@ -1520,10 +1517,10 @@ function buildDeterministicE2EResponses(
         concept:
           "Lighthouse keepers guard maritime lanes using harmonic fog-lenses until an ancient signal disrupts every compass.",
         genre: "Speculative Mystery",
-        subgenres: ["Audio Noir"],
+        subgenres: ["Investigative Mystery"],
         tone: "Atmospheric and suspenseful",
-        targetAudience: "Adult",
-        contentBoundaries: { ageRating: "TV-14", exclusions: ["Graphic gore"] },
+        targetAudience: null,
+        contentBoundaries: { ageRating: null, exclusions: ["Graphic gore"] },
       };
     case "director.universe-review-summarizer.v1":
     case "director.character-review-summarizer.v1":
@@ -1565,6 +1562,162 @@ function buildDeterministicE2EResponses(
         focusCharacterNamesOrIds: [],
       };
     }
+    case "director.conversation-summarizer.v1":
+      return {
+        summaryText: "Creator and Story Director collaborated on core premise, tone, and canon direction.",
+        keyTopicsDiscussed: ["premise", "tone", "protagonist", "arc_structure"],
+        unresolvedQuestions: [],
+        activeExplorationTopic: "premise",
+      };
+    case "director.creative-strategist.v1":
+      return {
+        focusArea: "core_conflict",
+        critiqueNotes: [
+          {
+            dimension: "dramatic_stakes",
+            strengthOrGap: "opportunity",
+            observation: "Premise has strong atmospheric potential and clear central conflict.",
+            recommendation: "Give the protagonist a personal flaw directly tested by the mystery.",
+            reasoning: "Personal jeopardy elevates episodic tension beyond pure procedural investigation.",
+            tradeoffs: ["Raises emotional stakes early."],
+          },
+        ],
+        primaryRecommendation: "Anchor the antagonist's motive in a moral dilemma mirroring the protagonist.",
+        recommendationReasoning: "Makes the final confrontation emotionally resonant.",
+        tradeoffs: ["Requires subtle foreshadowing in Episodes 1 and 2."],
+        purposefulQuestion: "What personal loss or regret keeps your protagonist committed when the trail turns dangerous?",
+        alternatives: [
+          {
+            id: "alt_1",
+            title: "Personal Complicity",
+            description: "The protagonist unknowingly helped build the system behind the mystery.",
+            narrativeEffect: "Turns every clue into self-reckoning.",
+            tradeoffs: ["Darker guilt-driven tone."],
+          },
+          {
+            id: "alt_2",
+            title: "Shared Secret",
+            description: "Antagonist and protagonist share a forgotten survivor bond.",
+            narrativeEffect: "Balances suspense with tragic empathy.",
+            tradeoffs: ["Delays pure antagonist reveal."],
+          },
+        ],
+        shouldAdvanceToArtifacts: false,
+      };
+    case "director.impact-analyzer.v1":
+      return {
+        requestedChangeSummary: "Analyze requested story adjustment.",
+        scope: "moderate_revision",
+        impacts: [],
+        canonConflicts: [],
+        rejectedDirectionConflicts: [],
+        approvedEpisodeWarnings: [],
+        requiresConfirmation: true,
+      };
+    case "director.change-planner.v1":
+      return {
+        title: "Coordinated Story Revision Plan",
+        summary: "Applies the requested change sequentially while preserving approved canon.",
+        creativeRationale: "Maintains continuity across character motivations and episode roadmap.",
+        tradeoffs: ["Updates downstream draft items for alignment."],
+        operations: [
+          {
+            stepIndex: 0,
+            operationType: "patch_artifact",
+            targetArtifactType: "story_arc",
+            description: "Update story arc structure.",
+            patches: [],
+            executionOrder: 1,
+            executed: false,
+          },
+        ],
+      };
+    case "director.story-explainer.v1":
+      return {
+        topic: "general",
+        headline: "Story Overview",
+        explanation: "Your story centers on the established premise, protagonist stakes, and unfolding arc.",
+        establishedFacts: ["Established premise and character roles from active artifacts."],
+        proposedOrUnconfirmedIdeas: [],
+        interpretiveNotes: ["Grounded strictly in approved artifacts."],
+        groundedArtifactReferences: ["story_concept"],
+      };
+    case "arc.restructure.v1":
+      return {
+        name: "Tide of Brass (Restructured)",
+        synopsis: "Restructured arc with heightened midpoint reversal and focused payoff.",
+        centralConflict: "Uncover who triggered the submerged signal before the harbor seals permanently.",
+        theme: "Truth beneath silence",
+        tone: "Atmospheric suspense",
+        stakes: "The enclave loses breathable air and clean memory records.",
+        mainDramaticQuestion: "Can Mara expose the tribunal before the tide locks Tower Four forever?",
+        primaryAntagonists: ["Harbor Tribunal"],
+        secondaryAntagonists: ["Silt Syndicate"],
+        beginningState: "Signal emerges from forbidden sector.",
+        middleState: "Ally betrayal forces Mara underground.",
+        endState: "Signal source exposed and tribunal fractured.",
+        phases: [
+          { id: "phase_1", name: "Opening Investigation", sequence: 1, description: "First breach", objectives: ["Locate source"] },
+          { id: "phase_2", name: "Climax & Fallout", sequence: 2, description: "Reckoning", objectives: ["Confront tribunal"] },
+        ],
+        characterJourneys: [],
+        milestones: [
+          { id: "m_1", title: "First Signal", sequence: 1, phaseId: "phase_1", description: "Discovery", requiredConditions: [], outcomes: ["Commitment"] },
+          { id: "m_2", title: "Final Reckoning", sequence: 2, phaseId: "phase_2", description: "Expose truth", requiredConditions: ["Signal source localized"], outcomes: ["Climax"] },
+        ],
+        majorRevelations: ["The signal was recorded by Mara's mentor."],
+        unresolvedPlotThreads: [],
+        roadmap: [
+          {
+            id: "ep_1",
+            sequence: 1,
+            title: "The Copper Echo",
+            premise: "Mara intercepts the forbidden pulse inside the sunken bell tower.",
+            objective: "Confirm the pulse origin.",
+            requiredSetup: ["Tide lock curfew"],
+            expectedPayoff: "Voiceprint matches Mara's missing mentor.",
+            dependencies: [],
+            focusCharacterIds: [],
+            plotThreadIds: [],
+            expectedCharacterDevelopment: "Doubt turns into resolve.",
+            endingType: "reveal",
+            estimatedDurationMinutes: 7,
+            status: "planned",
+          },
+          {
+            id: "ep_2",
+            sequence: 2,
+            title: "Glass Archives",
+            premise: "Mara infiltrates flooded archive vaults while pursued by harbor enforcers.",
+            objective: "Recover the censored log.",
+            requiredSetup: ["Mentor voiceprint"],
+            expectedPayoff: "Tribunal seal discovered on sabotage order.",
+            dependencies: ["ep_1"],
+            focusCharacterIds: [],
+            plotThreadIds: [],
+            expectedCharacterDevelopment: "Trusts unlikely smuggler ally.",
+            endingType: "cliffhanger",
+            estimatedDurationMinutes: 7,
+            status: "planned",
+          },
+          {
+            id: "ep_3",
+            sequence: 3,
+            title: "Open Floodgates",
+            premise: "Mara broadcasts the true log across the harbor horn network.",
+            objective: "Force tribunal accountability.",
+            requiredSetup: ["Censored log"],
+            expectedPayoff: "Harbor wakes to the truth as floodgates open.",
+            dependencies: ["ep_2"],
+            focusCharacterIds: [],
+            plotThreadIds: [],
+            expectedCharacterDevelopment: "Accepts public exile for truth.",
+            endingType: "emotional_resolution",
+            estimatedDurationMinutes: 8,
+            status: "planned",
+          },
+        ],
+      };
     default:
       throw new Error(`Unsupported E2E promptId '${promptId}' for schema '${request.schemaName}'`);
   }

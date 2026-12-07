@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useParams, useRouter, useSearchParams } from "next/navigation";
+import { useParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { AppShell } from "../../../components/AppShell";
 import { useRequireAuth } from "../../../components/AuthProvider";
@@ -32,6 +32,7 @@ import {
   UniverseVersionsTab,
 } from "../../../components/universe/UniverseVersionsAndArcs";
 import { ApiClientError, apiClient } from "../../../lib/api-client";
+import { useUrlSearchParamState } from "../../../lib/use-url-search-param-state";
 import type {
   CharacterDto,
   CharacterRelationshipDto,
@@ -57,27 +58,18 @@ const VALID_TABS = new Set<WorkspaceTab>([
   "versions",
 ]);
 
+const resolveWorkspaceTab = (raw: string | null): WorkspaceTab =>
+  raw && VALID_TABS.has(raw as WorkspaceTab) ? (raw as WorkspaceTab) : "overview";
+
 function UniverseWorkspaceContent() {
   const { user, loading: authLoading } = useRequireAuth();
   const params = useParams<{ universeId: string }>();
-  const router = useRouter();
-  const searchParams = useSearchParams();
   const universeId = params.universeId;
 
-  const urlTab = searchParams.get("tab") as WorkspaceTab | null;
-  const [tab, setTab] = useState<WorkspaceTab>(
-    urlTab && VALID_TABS.has(urlTab) ? urlTab : "overview",
-  );
-
-  useEffect(() => {
-    if (urlTab && VALID_TABS.has(urlTab) && urlTab !== tab) {
-      setTab(urlTab);
-    }
-  }, [urlTab, tab]);
+  const [tab, setTab] = useUrlSearchParamState<WorkspaceTab>("tab", resolveWorkspaceTab);
 
   const handleSelectTab = (nextTab: WorkspaceTab) => {
-    setTab(nextTab);
-    router.replace(`/universes/${universeId}?tab=${nextTab}`, { scroll: false });
+    setTab(nextTab, `/universes/${universeId}?tab=${nextTab}`);
   };
 
   const [universe, setUniverse] = useState<UniverseDto | null>(null);
@@ -233,7 +225,7 @@ function UniverseWorkspaceContent() {
         genre: universe.genre,
         subgenres: universe.subgenres,
         tone: universe.tone,
-        targetAudience: universe.targetAudience,
+        targetAudience: universe.targetAudience.trim() || null,
         contentBoundaries: universe.contentBoundaries,
       });
       setRuns((prev) => [dispatch.run, ...prev]);

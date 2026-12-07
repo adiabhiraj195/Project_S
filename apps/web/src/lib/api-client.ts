@@ -11,6 +11,7 @@ import type {
   CreateStoryArcRequest,
   CreateUniverseRequest,
   CreateWorldRuleRequest,
+  DecideChangePlanRequest,
   GenerateEpisodeBody,
   GenerateStoryArcRequest,
   LoginRequest,
@@ -62,6 +63,7 @@ import type {
   SendCreationMessageResponse,
   StoryArcDto,
   StoryArcVersionDto,
+  StoryChangePlan,
   TtsAudioStatusDto,
   UniverseCreationAuthorization,
   UniverseDto,
@@ -909,6 +911,36 @@ export class StoryEngineApiClient {
       method: "POST",
       body: input,
     });
+    return res.data;
+  }
+
+  async approveChangePlan(
+    sessionId: string,
+    planId: string,
+    input?: DecideChangePlanRequest,
+  ): Promise<{ changePlan: StoryChangePlan; jobEnqueued: boolean }> {
+    const res = await this.request<{ changePlan: StoryChangePlan; jobEnqueued: boolean }>(
+      `/creation-sessions/${sessionId}/change-plans/${planId}/approve`,
+      {
+        method: "POST",
+        body: input ?? {},
+      },
+    );
+    return res.data;
+  }
+
+  async rejectChangePlan(
+    sessionId: string,
+    planId: string,
+    input?: DecideChangePlanRequest,
+  ): Promise<{ changePlan: StoryChangePlan }> {
+    const res = await this.request<{ changePlan: StoryChangePlan }>(
+      `/creation-sessions/${sessionId}/change-plans/${planId}/reject`,
+      {
+        method: "POST",
+        body: input ?? {},
+      },
+    );
     return res.data;
   }
 

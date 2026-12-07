@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useParams, useRouter, useSearchParams } from "next/navigation";
+import { useParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AppShell } from "../../../components/AppShell";
 import { useRequireAuth } from "../../../components/AuthProvider";
@@ -16,6 +16,7 @@ import { GenerateAnotherFormatDialog } from "../../../components/episode/Generat
 import type { InteractiveStateValue, OutputFormat } from "@story-engine/contracts";
 import { ApiClientError, apiClient } from "../../../lib/api-client";
 import { getEpisodeFormatLabel } from "../../../lib/episode-formats";
+import { useUrlSearchParamState } from "../../../lib/use-url-search-param-state";
 import type {
   CanonicalOutputFormat,
   CharacterDto,
@@ -48,6 +49,7 @@ function isReaderApprovedVersion(ep: EpisodeDto, ver: EpisodeVersionDto): boolea
 
 interface SpokenSegment {
   sceneIndex: number;
+  beatIndex: number;
   sceneHeading: string;
   beatId: string;
   label: string;
@@ -56,13 +58,13 @@ interface SpokenSegment {
   startSeconds: number;
 }
 
+const resolveOptionalVersionId = (raw: string | null): string | null =>
+  raw && raw.trim().length > 0 ? raw : null;
+
 function EpisodeReaderContent() {
   const { user, loading: authLoading } = useRequireAuth();
   const params = useParams<{ episodeId: string }>();
-  const router = useRouter();
-  const searchParams = useSearchParams();
   const episodeId = params.episodeId;
-  const urlVersionId = searchParams.get("versionId");
 
   const [episode, setEpisode] = useState<EpisodeDto | null>(null);
   const [versions, setVersions] = useState<EpisodeVersionDto[]>([]);
@@ -70,7 +72,10 @@ function EpisodeReaderContent() {
   const [runs, setRuns] = useState<GenerationRunDto[]>([]);
   const [audioStatus, setAudioStatus] = useState<TtsAudioStatusDto | null>(null);
   const [savedProgress, setSavedProgress] = useState<PlaybackProgressDto | null>(null);
-  const [selectedVersionId, setSelectedVersionId] = useState<string | null>(urlVersionId);
+  const [selectedVersionId, setSelectedVersionId] = useUrlSearchParamState<string | null>(
+    "versionId",
+    resolveOptionalVersionId,
+  );
   const [formatDialogOpen, setFormatDialogOpen] = useState(false);
   const [converting, setConverting] = useState(false);
   const [conversionNotice, setConversionNotice] = useState<string | null>(null);
@@ -120,12 +125,6 @@ function EpisodeReaderContent() {
       setLoading(false);
     }
   }, [episodeId]);
-
-  useEffect(() => {
-    if (urlVersionId && urlVersionId !== selectedVersionId) {
-      setSelectedVersionId(urlVersionId);
-    }
-  }, [urlVersionId, selectedVersionId]);
 
   useEffect(() => {
     if (!user || !episodeId) return;
@@ -202,13 +201,15 @@ function EpisodeReaderContent() {
   );
 
   const handleSelectReaderVersion = (versionId: string) => {
-    setSelectedVersionId(versionId);
+    stopSpeech();
+    setActiveSegmentIdx(0);
     setIfNodeId(null);
     setIfState(null);
     setIfHistory(null);
-    router.replace(`/episodes/${episodeId}?versionId=${encodeURIComponent(versionId)}`, {
-      scroll: false,
-    });
+    setSelectedVersionId(
+      versionId,
+      `/episodes/${episodeId}?versionId=${encodeURIComponent(versionId)}`,
+    );
   };
 
   const handleStartFormatConversion = async (input: {
@@ -251,7 +252,7 @@ function EpisodeReaderContent() {
     const wpm = episode?.narrationWordsPerMinute ?? 145;
 
     activeVersion.structuredContent.scenes.forEach((scene, sIdx) => {
-      for (const beat of scene.beats) {
+      scene.beats.forEach((beat, bIdx) => {
         if (beat.type === "dialogue" || beat.type === "narration") {
           const words = beat.text.trim().split(/\s+/).filter(Boolean).length;
           const secs = Math.max(2, Math.round((words / wpm) * 60));
@@ -261,6 +262,7 @@ function EpisodeReaderContent() {
               : "Narrator";
           list.push({
             sceneIndex: sIdx,
+            beatIndex: bIdx,
             sceneHeading: scene.heading,
             beatId: beat.id,
             label: speaker,
@@ -270,7 +272,7 @@ function EpisodeReaderContent() {
           });
           runningStart += secs;
         }
-      }
+      });
     });
     return list;
   }, [activeVersion, charNameMap, episode]);
@@ -392,7 +394,7 @@ function EpisodeReaderContent() {
 
   const scenes = activeVersion?.structuredContent.scenes ?? [];
   const effectiveFormat = resolveReaderVersionFormat(episode, activeVersion);
-  const activeBeatId = isPlaying ? segments[activeSegmentIdx]?.beatId : null;
+  const activeSegment = isPlaying ? (segments[activeSegmentIdx] ?? null) : null;
 
   const resolvedIfHistory =
     ifHistory ?? (interactivePayload ? [interactivePayload.startNodeId] : []);
@@ -743,9 +745,9 @@ function EpisodeReaderContent() {
                     Choose Next Action
                   </p>
                   <div className="space-y-2">
-                    {activeIfNode.choices.map((choice) => (
+                    {activeIfNode.choices.map((choice, cIdx) => (
                       <button
-                        key={choice.id}
+                        key={`${choice.id}-${cIdx}`}
                         type="button"
                         onClick={() => {
                           const targetNode = interactivePayload.nodes.find(
@@ -790,10 +792,10 @@ function EpisodeReaderContent() {
                 )}
               </div>
               <nav aria-label="Scene" className="mt-3 space-y-1">
-                {scenes.map((scene) => (
+                {scenes.map((scene, sIdx) => (
                   <a
-                    key={scene.id}
-                    href={`#scene-${scene.id}`}
+                    key={`${scene.id}-${sIdx}`}
+                    href={`#scene-${sIdx}-${scene.id}`}
                     className="block rounded-lg px-2.5 py-1.5 text-xs text-slate-300 transition hover:bg-surfaceElevated hover:text-white"
                   >
                     {scene.sequence}. {scene.heading}
@@ -803,8 +805,12 @@ function EpisodeReaderContent() {
             </aside>
 
             <article className="studio-card space-y-10 rounded-2xl p-6 sm:p-8 md:col-span-3">
-              {scenes.map((scene) => (
-                <section key={scene.id} id={`scene-${scene.id}`} className="space-y-4">
+              {scenes.map((scene, sIdx) => (
+                <section
+                  key={`${scene.id}-${sIdx}`}
+                  id={`scene-${sIdx}-${scene.id}`}
+                  className="space-y-4"
+                >
                   <header className="border-b border-borderSubtle pb-3">
                     <p className="font-mono text-xs uppercase tracking-wider text-accent">
                       Scene {scene.sequence} · {scene.time} · {scene.mood}
@@ -820,12 +826,16 @@ function EpisodeReaderContent() {
                   </header>
 
                   <div className="max-w-[65ch] space-y-3.5 text-sm leading-relaxed">
-                    {scene.beats.map((beat) => {
-                      const isCurrentBeat = activeBeatId === beat.id;
+                    {scene.beats.map((beat, bIdx) => {
+                      const beatKey = `${beat.id}-${bIdx}`;
+                      const isCurrentBeat =
+                        activeSegment !== null &&
+                        activeSegment.sceneIndex === sIdx &&
+                        activeSegment.beatIndex === bIdx;
                       if (beat.type === "sound") {
                         return (
                           <p
-                            key={beat.id}
+                            key={beatKey}
                             className="rounded-md bg-sky-950/30 px-3 py-1.5 font-mono text-xs text-sky-300"
                           >
                             [SFX · {beat.category.toUpperCase()}: {beat.soundCue}]
@@ -835,7 +845,7 @@ function EpisodeReaderContent() {
                       if (beat.type === "music") {
                         return (
                           <p
-                            key={beat.id}
+                            key={beatKey}
                             className="rounded-md bg-purple-950/30 px-3 py-1.5 font-mono text-xs text-purple-300"
                           >
                             [MUSIC: {beat.cue}]
@@ -845,7 +855,7 @@ function EpisodeReaderContent() {
                       if (beat.type === "transition") {
                         return (
                           <p
-                            key={beat.id}
+                            key={beatKey}
                             className="py-1 font-mono text-xs uppercase tracking-widest text-slate-400"
                           >
                             {beat.transitionType}
@@ -854,7 +864,7 @@ function EpisodeReaderContent() {
                       }
                       if (beat.type === "action") {
                         return (
-                          <p key={beat.id} className="italic text-slate-300">
+                          <p key={beatKey} className="italic text-slate-300">
                             {beat.description}
                           </p>
                         );
@@ -862,7 +872,7 @@ function EpisodeReaderContent() {
                       if (beat.type === "narration") {
                         return (
                           <p
-                            key={beat.id}
+                            key={beatKey}
                             className={`rounded-lg px-2 py-1 text-slate-100 ${
                               isCurrentBeat ? "border-l-2 border-accent bg-accent/10" : ""
                             }`}
@@ -880,7 +890,7 @@ function EpisodeReaderContent() {
                         charNameMap.get(beat.speakerCharacterId) ?? beat.speakerCharacterId;
                       return (
                         <div
-                          key={beat.id}
+                          key={beatKey}
                           className={`rounded-xl border p-3.5 transition ${
                             isCurrentBeat
                               ? "border-accent bg-accent/10"

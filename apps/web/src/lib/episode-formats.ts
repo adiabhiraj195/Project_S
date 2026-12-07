@@ -33,16 +33,16 @@ export function getEpisodeFormatOptions(currentFormat?: OutputFormat): EpisodeFo
   return [...EPISODE_FORMAT_CATALOG];
 }
 
-export function getEpisodeFormatLabel(format: string | undefined): string {
-  if (!format) return "Audio drama";
+export function getEpisodeFormatLabel(format: string | null | undefined): string {
+  if (!format) return "Undecided";
   const match =
     EPISODE_FORMAT_CATALOG.find((item) => item.id === format) ?? LEGACY_FORMAT_ITEMS[format];
   if (match) return match.displayName;
   return format.replace(/_/g, " ");
 }
 
-export function getEpisodeFormatDescription(format: string | undefined): string {
-  if (!format) return "Voice actors, SFX, ambience and music";
+export function getEpisodeFormatDescription(format: string | null | undefined): string {
+  if (!format) return "No output format selected yet";
   const match =
     EPISODE_FORMAT_CATALOG.find((item) => item.id === format) ?? LEGACY_FORMAT_ITEMS[format];
   return match?.description ?? "";

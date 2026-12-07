@@ -178,7 +178,7 @@ export const episodeWorkflowStateSchema = z.object({
   runId: uuidSchema,
   userId: uuidSchema,
   episodeId: uuidSchema,
-  outputFormat: outputFormatSchema.default("audio_drama"),
+  outputFormat: outputFormatSchema.default("novel_prose"),
   narrativeConfig: narrativeConfigSchema.optional(),
   request: episodeGenerationRequestBaseSchema,
   targetWordCount: z.number().int().positive(),

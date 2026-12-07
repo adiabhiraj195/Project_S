@@ -6,6 +6,7 @@ import {
   createCreationSessionRequestSchema,
   creationSessionModeSchema,
   creationSessionStatusSchema,
+  decideChangePlanRequestSchema,
   patchCreationArtifactRequestSchema,
   reviseCreationArtifactRequestSchema,
   sendCreationMessageRequestSchema,
@@ -454,6 +455,25 @@ export function createCreationSessionsRouter(params: {
               ? { requestedDurationMinutes: body.episodeDurationMinutes }
               : {}),
           });
+          const resolvedArcDefaultFormat =
+            body.episodeFormat ??
+            (arc.autoGenerationConfig.defaultFormat === null
+              ? fresh.briefSummary.requestedFormat
+              : null);
+          if (
+            resolvedArcDefaultFormat &&
+            arc.autoGenerationConfig.defaultFormat !== resolvedArcDefaultFormat
+          ) {
+            const updatedArc = await tx.storyArcs.updateWithVersion(arc.id, arc.currentVersion, {
+              autoGenerationConfig: {
+                ...arc.autoGenerationConfig,
+                defaultFormat: resolvedArcDefaultFormat,
+              },
+            });
+            if (!updatedArc) {
+              throw new ConflictError("Story arc draft version is stale.", "STALE_VERSION");
+            }
+          }
           const updated = await tx.creationSessions.update(
             fresh.id,
             {
@@ -731,6 +751,69 @@ export function createCreationSessionsRouter(params: {
           universeId: result.universeId,
           generationRunId: result.run.id,
           deduplicated: result.deduplicated,
+        },
+      });
+    }),
+  );
+
+  router.post(
+    "/creation-sessions/:sessionId/change-plans/:planId/approve",
+    params.authMiddleware.requireCsrf,
+    asyncHandler(async (req, res) => {
+      const { user } = getAuthContext(req);
+      const sessionId = parseUuidParam(req.params["sessionId"], "sessionId");
+      const planId = parseUuidParam(req.params["planId"], "planId");
+      const body = parseWithSchema(decideChangePlanRequestSchema, req.body ?? {});
+
+      const approvedPlan = await creationSessionService.approveChangePlan(
+        user.id,
+        sessionId,
+        planId,
+        body,
+      );
+
+      let jobEnqueued = false;
+      if (params.jobDispatcher?.enqueueCreationJob) {
+        await params.jobDispatcher.enqueueCreationJob({
+          sessionId,
+          userId: user.id,
+          messageId: null,
+          changePlanId: approvedPlan.id,
+          generationRunId: null,
+          action: "execute_change_plan",
+          idempotencyKey: `creation:${sessionId}:plan:${approvedPlan.id}:execute`,
+        });
+        jobEnqueued = true;
+      }
+
+      res.status(jobEnqueued ? 202 : 200).json({
+        data: {
+          changePlan: approvedPlan,
+          jobEnqueued,
+        },
+      });
+    }),
+  );
+
+  router.post(
+    "/creation-sessions/:sessionId/change-plans/:planId/reject",
+    params.authMiddleware.requireCsrf,
+    asyncHandler(async (req, res) => {
+      const { user } = getAuthContext(req);
+      const sessionId = parseUuidParam(req.params["sessionId"], "sessionId");
+      const planId = parseUuidParam(req.params["planId"], "planId");
+      const body = parseWithSchema(decideChangePlanRequestSchema, req.body ?? {});
+
+      const rejectedPlan = await creationSessionService.rejectChangePlan(
+        user.id,
+        sessionId,
+        planId,
+        body,
+      );
+
+      res.status(200).json({
+        data: {
+          changePlan: rejectedPlan,
         },
       });
     }),

@@ -73,6 +73,8 @@ function formatReadableOutputFormat(format: StoryConceptArtifact["targetFormat"]
       return "Serialized Prose";
     case "narration_script":
       return "Narration Script";
+    case null:
+      return "Format-Neutral / Undecided";
   }
 }
 
@@ -114,11 +116,15 @@ export function generateUniverseCreationBrief(params: {
     [
       ...assumptionsFromDecisions,
       ...brief.userConstraints.filter((c) => c.trim().length <= 500).slice(0, 4),
-      `Content boundaries: ${concept.contentBoundaries.ageRating}${
-        concept.contentBoundaries.exclusions.length > 0
-          ? ` (exclusions: ${concept.contentBoundaries.exclusions.join(", ")})`
-          : ""
-      }`,
+      ...(concept.contentBoundaries.ageRating || concept.contentBoundaries.exclusions.length > 0
+        ? [
+            `Content boundaries: ${concept.contentBoundaries.ageRating ?? "Rating undecided"}${
+              concept.contentBoundaries.exclusions.length > 0
+                ? ` (exclusions: ${concept.contentBoundaries.exclusions.join(", ")})`
+                : ""
+            }`,
+          ]
+        : []),
       ...(rejected.length > 0
         ? [`Avoided directions per user feedback: ${rejected.map((r) => r.value).join("; ")}`]
         : []),
@@ -185,8 +191,10 @@ export function generateUniverseCreationBrief(params: {
   ];
 
   const creativeDirectionParts = [
-    `Format: ${formatReadableOutputFormat(concept.targetFormat)} (~${concept.targetDurationMinutes} min/episode)`,
-    `Target audience: ${concept.targetAudience}`,
+    `Format: ${formatReadableOutputFormat(concept.targetFormat)}${
+      concept.targetDurationMinutes ? ` (~${concept.targetDurationMinutes} min/installment)` : ""
+    }${concept.targetEpisodeCount ? ` · Target installments: ${concept.targetEpisodeCount}` : ""}`,
+    ...(concept.targetAudience ? [`Target audience: ${concept.targetAudience}`] : []),
     `Genre & Tone: ${concept.genre} — ${concept.tone}`,
     ...(concept.themes.length > 0 ? [`Themes: ${concept.themes.join(", ")}`] : []),
   ];
@@ -196,7 +204,9 @@ export function generateUniverseCreationBrief(params: {
     sourceConceptRevision: conceptRevision,
     workingUniverseTitle: clipText(concept.title, 160),
     universeType: clipText(
-      `${formatReadableOutputFormat(concept.targetFormat)} ${concept.genre} Universe`,
+      concept.targetFormat
+        ? `${formatReadableOutputFormat(concept.targetFormat)} ${concept.genre} Universe`
+        : `${concept.genre} Narrative Universe`,
       240,
     ),
     genre: clipText(concept.genre, 100),
@@ -222,8 +232,8 @@ export function generateUniverseCreationBrief(params: {
     creativeDirection: clipText(creativeDirectionParts.join(" · "), 2900),
     willEstablish: [
       "The universe's foundational world rules, constraints, and lore assumptions.",
-      "Core locations and sensory/audio atmosphere grounded in your setting direction.",
-      "Main characters, voice profiles, motivations, and secrets.",
+      "Core locations and rich sensory atmosphere grounded in your setting direction.",
+      "Main characters, expressive dialogue traits, motivations, and secrets.",
       "Starting character relationships, alliances, and central conflicts.",
     ],
     nextStepsSummary:

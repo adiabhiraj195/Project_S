@@ -676,7 +676,7 @@ describe("Creative Director orchestration, delegation, targeted edits, and end-t
     await repos.generationRuns.update(arcRun.id, { status: "approved", completedAt: new Date() });
 
     await observer.syncWorkflowRun(arcRun.id);
-    // Episode 1 automatically queued with default audio_drama, 7m, 145 WPM without any form!
+    // Episode 1 automatically queued with default novel_prose, 7m, 145 WPM without any form!
     expect(queuedEpisodeJobs).toHaveLength(1);
     const detailEpStart = await sessionService.getSessionDetail(userId, created.session.id);
     expect(detailEpStart.session.stage).toBe("episode_building");
@@ -684,7 +684,7 @@ describe("Creative Director orchestration, delegation, targeted edits, and end-t
 
     const ep1Id = must(detailEpStart.session.episodeId, "ep1Id");
     const ep1 = must(await repos.episodes.findById(ep1Id), "ep1");
-    expect(ep1.format).toBe("audio_drama");
+    expect(ep1.format).toBe("novel_prose");
     expect(ep1.durationMinutes).toBe(7);
 
     // Run Episode 1 workflow -> awaiting_review -> Observer creates episode_draft -> Approve -> completed!
@@ -734,31 +734,30 @@ describe("Creative Director orchestration, delegation, targeted edits, and end-t
     });
     chat.queueStructuredResponse("episode.scene-writer.v1", {
       schemaVersion: 1,
+      outputFormat: "novel_prose",
       episodeTitle: "The Phantom Chime",
       synopsis: "Mara locks a phantom bearing during a squall.",
-      format: "audio_drama",
-      scenes: [
+      narrativePerspective: "third_person_limited",
+      tense: "past",
+      sections: [
         {
           id: "sc_1",
           sequence: 1,
-          heading: "EXT. NORTH SPIRE — MIDNIGHT",
+          heading: "I. North Spire — Midnight",
           locationId: null,
-          environment: "Glass gallery",
           time: "midnight",
           mood: "tense",
-          visualDescription: "Lantern sweeps mist.",
-          continuityNotes: ["90s acoustic cap respected"],
           charactersPresent: [char1Id],
-          soundDesign: ["Waves crashing"],
-          transition: "fade",
-          beats: [
-            { id: "b1", type: "narration", text: ep1FillerHalf },
-            { id: "b1b", type: "narration", text: ep1FillerHalf },
+          continuityNotes: ["90s acoustic cap respected"],
+          paragraphs: [
+            { id: "p1", kind: "narrative", text: ep1FillerHalf, characterIds: [char1Id] },
+            { id: "p1b", kind: "narrative", text: ep1FillerHalf, characterIds: [char1Id] },
             {
-              id: "b2",
-              type: "dialogue",
+              id: "p2",
+              kind: "dialogue",
               speakerCharacterId: char1Id,
-              text: "That bearing is locked directly over submerged Tower Four.",
+              characterIds: [char1Id],
+              text: '"That bearing is locked directly over submerged Tower Four."',
             },
           ],
         },
@@ -882,7 +881,7 @@ describe("Creative Director orchestration, delegation, targeted edits, and end-t
     const proposalsInDb = await repos.proposedChanges.listByEpisodeVersion(ep1.id, firstVersion.id);
     expect(proposalsInDb.every((p) => p.status === "pending")).toBe(true);
 
-    // 6. Ongoing Story Director seamlessly starts Episode 2 on request!
+    // 6. Ongoing Story Director asks for episode format once before generating Episode 2 when arc has no default format!
     const dirMsg = await sessionService.addUserMessage(userId, created.session.id, {
       content: "Create the next episode focused on Mara Vance",
       clientMessageId: "dir-ep2",
@@ -893,12 +892,138 @@ describe("Creative Director orchestration, delegation, targeted edits, and end-t
       focusCharacterNamesOrIds: [char1Id],
       episodePrompt: "Mara dives to Tower Four.",
     });
-    const dirRes = await orchestrator.processTurn({
+    const dirAskRes = await orchestrator.processTurn({
       sessionId: created.session.id,
       userId,
       messageId: dirMsg.messageEntity.id,
     });
+    expect(dirAskRes.stage).toBe("completed");
+    expect(queuedEpisodeJobs).toHaveLength(1);
+
+    const formatReplyMsg = await sessionService.addUserMessage(userId, created.session.id, {
+      content: "Novel-style prose",
+      clientMessageId: "dir-ep2-format",
+    });
+    const dirRes = await orchestrator.processTurn({
+      sessionId: created.session.id,
+      userId,
+      messageId: formatReplyMsg.messageEntity.id,
+    });
     expect(dirRes.stage).toBe("episode_building");
     expect(queuedEpisodeJobs).toHaveLength(2);
+  });
+
+  it("sanitizes malformed non-UUID sourceMessageId and supersededByDecisionId from LLM outputs when persisting CreationDecision rows in PostgreSQL", async () => {
+    const chat = new DeterministicTestChatProvider();
+    const orchestrator = new CreativeDirectorOrchestrator({
+      chatModel: chat,
+      repos,
+      uow,
+      checkpointer,
+      queues: {},
+      logger,
+    });
+
+    const created = await sessionService.createSession(userId, {
+      initialIdea:
+        "In a future where human memories can be transferred, a detective investigates stolen memory crimes.",
+      clientMessageId: "uuid-sanitize-1",
+    });
+
+    chat.queueStructuredResponse("director.intent-classifier.v1", {
+      intent: "provide_idea",
+      confidence: 0.96,
+      summaryForUser: "Rich memory theft concept seed.",
+    });
+    chat.queueStructuredResponse("director.idea-extractor.v1", {
+      titleHint: "Memory Ledger",
+      premise:
+        "In a future where human memories can be transferred, a detective investigates stolen memory crimes.",
+      genre: "Science Fiction Mystery",
+      tone: "Tense",
+      protagonistConcept: "Detective Linna Sorel",
+      centralConflict: "Stolen memories rewrite court evidence.",
+      themes: ["Identity"],
+      explicitUserConstraints: [],
+      delegatedDimensions: [],
+      openQuestions: [],
+      decisionUpdates: [
+        {
+          topic: "memory_rules",
+          value: "Extracted memories leave a fading neural echo.",
+          status: "ai_proposed",
+          origin: "ai",
+          relatedSections: ["settingHook"],
+          sourceMessageId: "msg_1",
+          supersededByDecisionId: "memory_old_1",
+        },
+      ],
+    });
+    chat.queueStructuredResponse("director.concept-generator.v1", {
+      concept: {
+        title: "Memory Ledger",
+        logline: "A detective audits stolen memories altering murder verdicts.",
+        premise:
+          "In a future where human memories can be transferred, a detective investigates stolen memory crimes.",
+        genre: "Science Fiction Mystery",
+        subgenres: ["Investigative Thriller"],
+        tone: "Tense",
+        targetAudience: null,
+        contentBoundaries: { ageRating: null, exclusions: [] },
+        settingHook: "State memory clinics",
+        protagonistHook: "Detective Linna Sorel",
+        centralConflict: "Stolen memories rewrite court evidence.",
+        centralMystery: "Who holds the master key?",
+        stakes: "Every conviction could unravel.",
+        episode1Hook: "She hears her own voice in a victim's extract.",
+        themes: ["Identity"],
+        targetFormat: null,
+        targetDurationMinutes: null,
+        targetEpisodeCount: null,
+      },
+      assistantMessage: "Initial sci-fi memory mystery concept drafted.",
+      alternatives: [],
+      aiDecisionsProposed: [
+        {
+          topic: "master_key_twist",
+          value: "Linna's own past case was forged inside the registry.",
+          status: "ai_proposed",
+          origin: "ai",
+          relatedSections: ["centralMystery"],
+          sourceMessageId: "msg_concept_gen",
+          supersededByDecisionId: "memory_prior_concept",
+        },
+      ],
+    });
+
+    const msgId = created.initialMessage.id;
+    const turnResult = await orchestrator.processTurn({
+      sessionId: created.session.id,
+      userId,
+      messageId: msgId,
+    });
+    expect(turnResult.stage).toBe("concept_review");
+
+    // Directly test repository resilience against raw non-UUID strings starting with 'm'
+    const decisionRepo = must(repos.creationDecisions, "creationDecisions repo");
+    const directSaved = await decisionRepo.upsertMany(created.session.id, [
+      {
+        topic: "direct_malformed_uuid_test",
+        value: "Preserves row cleanly without crashing PG UUID parser",
+        status: "ai_proposed",
+        origin: "ai",
+        relatedSections: ["premise"],
+        sourceMessageId: "message_non_uuid",
+        supersededByDecisionId: "memory_non_uuid",
+      },
+    ]);
+    expect(directSaved).toHaveLength(1);
+    expect(directSaved[0]?.sourceMessageId).toBeNull();
+    expect(directSaved[0]?.supersededByDecisionId).toBeNull();
+
+    const persisted = await decisionRepo.listBySession(created.session.id);
+    const echoDecision = persisted.find((d) => d.topic === "memory_rules");
+    expect(echoDecision?.sourceMessageId).toBe(msgId);
+    expect(echoDecision?.supersededByDecisionId).toBeNull();
   });
 });

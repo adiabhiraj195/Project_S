@@ -5,6 +5,8 @@ export * from "./rules/episode-renderer.js";
 export * from "./rules/story-preservation.js";
 export * from "./rules/universe-rules.js";
 export * from "./rules/roadmap-rules.js";
+export * from "./rules/story-dependency-graph.js";
+export * from "./rules/arc-intelligence.js";
 export * from "./rules/creation-state-machine.js";
 export * from "./rules/concept-readiness.js";
 export * from "./rules/universe-brief.js";

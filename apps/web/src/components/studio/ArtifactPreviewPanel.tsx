@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
+import type { OutputFormat } from "@story-engine/contracts";
 import type {
   ApproveCreationArtifactRequest,
   CharacterCollectionArtifact,
@@ -19,6 +20,7 @@ import type {
   UniverseSummaryArtifact,
   WorldFoundationArtifact,
 } from "../../lib/types";
+import { ChooseEpisodeFormatDialog } from "../episode/ChooseEpisodeFormatDialog";
 import {
   AlertTriangleIcon,
   CheckCircleIcon,
@@ -48,6 +50,7 @@ const DECISION_STATUS_LABELS: Record<CreativeDecision["status"], string> = {
   ai_proposed: "AI Proposed",
   user_rejected: "Excluded",
   needs_clarification: "Needs Clarification",
+  superseded: "Superseded",
 };
 
 function getApproveButtonLabel(
@@ -104,6 +107,7 @@ export function ArtifactPreviewPanel({
   creativeDecisions = [],
   readinessEvaluation = null,
   latestConceptRevision = 1,
+  defaultEpisodeFormat = null,
   busy,
   onSelectArtifact,
   onSaveEdit,
@@ -122,6 +126,7 @@ export function ArtifactPreviewPanel({
   creativeDecisions?: CreativeDecision[];
   readinessEvaluation?: ConceptReadinessEvaluation | null;
   latestConceptRevision?: number;
+  defaultEpisodeFormat?: OutputFormat | null;
   busy: boolean;
   onSelectArtifact: (artifact: CreationArtifactDto) => void;
   onSaveEdit: (
@@ -142,6 +147,7 @@ export function ArtifactPreviewPanel({
   const [showRevisionInput, setShowRevisionInput] = useState(false);
   const [approvedProposalIds, setApprovedProposalIds] = useState<string[]>([]);
   const [rejectedProposalIds, setRejectedProposalIds] = useState<string[]>([]);
+  const [arcFormatDialogOpen, setArcFormatDialogOpen] = useState(false);
 
   // Lightweight Episode 1 audio playback controller
   const [isPlayingAudio, setIsPlayingAudio] = useState(false);
@@ -154,6 +160,7 @@ export function ArtifactPreviewPanel({
     setChangeNote("");
     setApprovedProposalIds([]);
     setRejectedProposalIds([]);
+    setArcFormatDialogOpen(false);
     if (selectedArtifact) {
       setDraftContent(
         JSON.parse(JSON.stringify(selectedArtifact.content)) as Record<string, unknown>,
@@ -271,17 +278,18 @@ export function ArtifactPreviewPanel({
       {/* Artifact Tabs */}
       {artifacts.length > 0 && (
         <div className="flex flex-wrap items-center gap-1.5 border-b border-borderSubtle bg-canvas/60 px-3 py-2.5">
-          {artifacts.map((art) => {
+          {artifacts.map((art, idx) => {
             const active = art.id === selectedArtifact.id;
             return (
               <button
-                key={art.id}
+                key={`${art.id}-${idx}`}
                 type="button"
+                aria-pressed={active}
                 onClick={() => onSelectArtifact(art)}
-                className={`rounded-lg px-2.5 py-1 text-xs font-medium transition ${
+                className={`rounded-lg border px-2.5 py-1 text-xs font-semibold transition ${
                   active
-                    ? "bg-accent text-slate-950 font-semibold"
-                    : "border border-borderSubtle bg-surfaceElevated text-slate-300 hover:border-borderStrong hover:text-white"
+                    ? "border-accent bg-accent text-slate-950"
+                    : "border-borderSubtle bg-surfaceElevated text-slate-300 hover:border-borderStrong hover:text-white"
                 }`}
               >
                 {ARTIFACT_LABELS[art.artifactType]}
@@ -474,15 +482,25 @@ export function ArtifactPreviewPanel({
                 conceptReadinessBlocked ||
                 (selectedArtifact.artifactType === "episode_draft" && blockerCount > 0)
               }
-              onClick={() =>
+              onClick={() => {
+                const requiresArcFormatChoice =
+                  (selectedArtifact.artifactType === "story_arc" ||
+                    selectedArtifact.artifactType === "episode_roadmap") &&
+                  (stage === "arc_review" ||
+                    stage === "arc_approval" ||
+                    stage === "story_director");
+                if (requiresArcFormatChoice) {
+                  setArcFormatDialogOpen(true);
+                  return;
+                }
                 void onApprove(selectedArtifact.id, {
                   expectedRevision: selectedArtifact.revision,
                   decision: "approve",
                   approvedProposalIds,
                   rejectedProposalIds,
                   intentionalWarningNotes: {},
-                })
-              }
+                });
+              }}
               className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-4 py-2 text-xs font-semibold text-slate-950 transition hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-50"
             >
               <CheckCircleIcon className="h-4 w-4" />
@@ -491,6 +509,32 @@ export function ArtifactPreviewPanel({
           )}
         </div>
       )}
+
+      <ChooseEpisodeFormatDialog
+        open={arcFormatDialogOpen}
+        title="Choose Episode Format for This Arc"
+        subtitle={
+          selectedArtifact.artifactType === "story_arc"
+            ? ((selectedArtifact.content as { name?: string }).name ?? selectedArtifact.title)
+            : selectedArtifact.title
+        }
+        description="Before Episode 1 is generated, choose which format to generate episodes in for this arc. Novel-style prose is selected by default, and this choice is remembered for subsequent episodes in this arc."
+        confirmLabel="Approve Arc & Build Episode 1"
+        defaultFormat={defaultEpisodeFormat ?? "novel_prose"}
+        submitting={busy}
+        onClose={() => setArcFormatDialogOpen(false)}
+        onConfirm={async (episodeFormat) => {
+          setArcFormatDialogOpen(false);
+          await onApprove(selectedArtifact.id, {
+            expectedRevision: selectedArtifact.revision,
+            decision: "approve",
+            approvedProposalIds,
+            rejectedProposalIds,
+            intentionalWarningNotes: {},
+            episodeFormat,
+          });
+        }}
+      />
     </aside>
   );
 }
@@ -671,7 +715,10 @@ function ArtifactInlineEditor({
       {artifactType === "character_collection" && Array.isArray(value.characters) && (
         <div className="space-y-3">
           {(value.characters as CharacterCollectionArtifact["characters"]).map((char, idx) => (
-            <div key={char.id} className="rounded-xl border border-borderSubtle bg-canvas p-3">
+            <div
+              key={`${char.id}-${idx}`}
+              className="rounded-xl border border-borderSubtle bg-canvas p-3"
+            >
               <label className="block text-xs font-medium text-slate-400">
                 Character {idx + 1} Name & Role
               </label>
@@ -710,7 +757,10 @@ function ArtifactInlineEditor({
         <div className="space-y-3">
           {(value.relationships as RelationshipOverviewArtifact["relationships"]).map(
             (rel, idx) => (
-              <div key={rel.id} className="rounded-xl border border-borderSubtle bg-canvas p-3">
+              <div
+                key={`${rel.id}-${idx}`}
+                className="rounded-xl border border-borderSubtle bg-canvas p-3"
+              >
                 <label className="block text-xs font-medium text-slate-400">
                   Relationship Type & Description
                 </label>
@@ -747,7 +797,10 @@ function ArtifactInlineEditor({
       {artifactType === "episode_roadmap" && Array.isArray(value.items) && (
         <div className="space-y-3">
           {(value.items as EpisodeRoadmapArtifact["items"]).map((item, idx) => (
-            <div key={item.id} className="rounded-xl border border-borderSubtle bg-canvas p-3">
+            <div
+              key={`${item.id}-${idx}`}
+              className="rounded-xl border border-borderSubtle bg-canvas p-3"
+            >
               <label className="block text-xs font-medium text-slate-400">
                 Episode {item.sequence} Title & Premise
               </label>
@@ -979,8 +1032,8 @@ function ArtifactReadOnlyBody({
 
               {readinessEvaluation.blockingIssues.length > 0 && (
                 <ul className="mt-2 space-y-1 text-xs text-amber-200">
-                  {readinessEvaluation.blockingIssues.map((issue) => (
-                    <li key={`${issue.topic}-${issue.reason}`}>
+                  {readinessEvaluation.blockingIssues.map((issue, idx) => (
+                    <li key={`${issue.topic}-${issue.reason}-${idx}`}>
                       <strong>{issue.topic.replace(/_/g, " ")}:</strong> {issue.reason}
                     </li>
                   ))}
@@ -989,8 +1042,8 @@ function ArtifactReadOnlyBody({
 
               {readinessEvaluation.warnings.length > 0 && (
                 <ul className="mt-2 space-y-1 text-xs text-slate-300">
-                  {readinessEvaluation.warnings.map((w) => (
-                    <li key={w}>Note: {w}</li>
+                  {readinessEvaluation.warnings.map((w, idx) => (
+                    <li key={`${w}-${idx}`}>Note: {w}</li>
                   ))}
                 </ul>
               )}
@@ -1004,10 +1057,16 @@ function ArtifactReadOnlyBody({
               <span className="rounded bg-surfaceElevated px-2 py-0.5">Genre: {c.genre}</span>
               <span className="rounded bg-surfaceElevated px-2 py-0.5">Tone: {c.tone}</span>
               <span className="rounded bg-surfaceElevated px-2 py-0.5">
-                Format: {c.targetFormat.replace(/_/g, " ")} ({c.targetDurationMinutes}m)
+                Format: {c.targetFormat ? c.targetFormat.replace(/_/g, " ") : "Undecided"}
+                {c.targetDurationMinutes !== null ? ` (${c.targetDurationMinutes}m)` : ""}
               </span>
+              {c.targetEpisodeCount !== null && (
+                <span className="rounded bg-surfaceElevated px-2 py-0.5">
+                  Episodes: {c.targetEpisodeCount}
+                </span>
+              )}
               <span className="rounded bg-surfaceElevated px-2 py-0.5">
-                Rating: {c.contentBoundaries.ageRating}
+                Rating: {c.contentBoundaries.ageRating ?? "Undecided"}
               </span>
             </div>
           </div>
@@ -1081,9 +1140,9 @@ function ArtifactReadOnlyBody({
                 Planned Cast Roles ({b.plannedCharacters.length})
               </h3>
               <ul className="mt-1.5 space-y-2">
-                {b.plannedCharacters.map((ch) => (
+                {b.plannedCharacters.map((ch, idx) => (
                   <li
-                    key={`${ch.role}-${ch.nameOrRole}`}
+                    key={`${ch.role}-${ch.nameOrRole}-${idx}`}
                     className="rounded-lg border border-borderSubtle bg-canvas/60 p-3 text-xs"
                   >
                     <p className="font-semibold text-white">
@@ -1130,9 +1189,9 @@ function ArtifactReadOnlyBody({
               World Rules ({w.worldRules.length})
             </h3>
             <ul className="mt-2 space-y-2">
-              {w.worldRules.map((rule) => (
+              {w.worldRules.map((rule, idx) => (
                 <li
-                  key={rule.id}
+                  key={`${rule.id}-${idx}`}
                   className="rounded-lg border border-borderSubtle bg-canvas/60 p-3"
                 >
                   <div className="flex items-center justify-between gap-2">
@@ -1151,8 +1210,11 @@ function ArtifactReadOnlyBody({
               Key Locations ({w.locations.length})
             </h3>
             <ul className="mt-2 space-y-2">
-              {w.locations.map((loc) => (
-                <li key={loc.id} className="rounded-lg border border-borderSubtle bg-canvas/60 p-3">
+              {w.locations.map((loc, idx) => (
+                <li
+                  key={`${loc.id}-${idx}`}
+                  className="rounded-lg border border-borderSubtle bg-canvas/60 p-3"
+                >
                   <div className="font-semibold text-white">
                     {loc.name}{" "}
                     <span className="text-xs font-normal text-slate-400">({loc.region})</span>
@@ -1170,8 +1232,11 @@ function ArtifactReadOnlyBody({
       const cols = artifact.content as unknown as CharacterCollectionArtifact;
       return (
         <div className="space-y-3">
-          {cols.characters.map((ch) => (
-            <article key={ch.id} className="rounded-xl border border-borderSubtle bg-canvas/70 p-4">
+          {cols.characters.map((ch, idx) => (
+            <article
+              key={`${ch.id}-${idx}`}
+              className="rounded-xl border border-borderSubtle bg-canvas/70 p-4"
+            >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 className="text-base font-semibold text-white">{ch.name}</h3>
                 <span className="rounded bg-accent/15 px-2.5 py-0.5 text-xs font-medium text-accent">
@@ -1187,8 +1252,8 @@ function ArtifactReadOnlyBody({
                 <span className="rounded bg-surfaceElevated px-2 py-0.5">
                   Voice: {ch.voiceProfile.voiceDescription}
                 </span>
-                {ch.profile.goals.slice(0, 2).map((g) => (
-                  <span key={g} className="rounded bg-surfaceElevated px-2 py-0.5">
+                {ch.profile.goals.slice(0, 2).map((g, gIdx) => (
+                  <span key={`${g}-${gIdx}`} className="rounded bg-surfaceElevated px-2 py-0.5">
                     Goal: {g}
                   </span>
                 ))}
@@ -1207,8 +1272,11 @@ function ArtifactReadOnlyBody({
           {rels.relationships.length === 0 ? (
             <p className="text-sm text-slate-400">No starting relationships defined yet.</p>
           ) : (
-            rels.relationships.map((r) => (
-              <div key={r.id} className="rounded-xl border border-borderSubtle bg-canvas/70 p-3.5">
+            rels.relationships.map((r, idx) => (
+              <div
+                key={`${r.id}-${idx}`}
+                className="rounded-xl border border-borderSubtle bg-canvas/70 p-3.5"
+              >
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-semibold text-white">{r.relationshipType}</span>
                   <span className="rounded bg-surfaceElevated px-2 py-0.5 text-[11px] uppercase text-slate-300">
@@ -1257,8 +1325,8 @@ function ArtifactReadOnlyBody({
                 Highlights
               </h3>
               <ul className="mt-1.5 list-disc space-y-1 pl-4 text-xs text-slate-300">
-                {s.highlights.map((h) => (
-                  <li key={h}>{h}</li>
+                {s.highlights.map((h, idx) => (
+                  <li key={`${h}-${idx}`}>{h}</li>
                 ))}
               </ul>
             </div>
@@ -1295,8 +1363,11 @@ function ArtifactReadOnlyBody({
               Narrative Phases ({a.phases.length})
             </h3>
             <ul className="mt-2 space-y-2">
-              {a.phases.map((p) => (
-                <li key={p.id} className="rounded-lg border border-borderSubtle bg-canvas/60 p-3">
+              {a.phases.map((p, idx) => (
+                <li
+                  key={`${p.id}-${idx}`}
+                  className="rounded-lg border border-borderSubtle bg-canvas/60 p-3"
+                >
                   <div className="font-semibold text-white">
                     Phase {p.sequence}: {p.name}
                   </div>
@@ -1313,9 +1384,9 @@ function ArtifactReadOnlyBody({
       const r = artifact.content as unknown as EpisodeRoadmapArtifact;
       return (
         <div className="space-y-2.5">
-          {r.items.map((item) => (
+          {r.items.map((item, idx) => (
             <article
-              key={item.id}
+              key={`${item.id}-${idx}`}
               className="rounded-xl border border-borderSubtle bg-canvas/70 p-3.5"
             >
               <div className="flex items-center justify-between gap-2">
@@ -1425,13 +1496,13 @@ function ArtifactReadOnlyBody({
                 upon approval:
               </p>
               <div className="mt-2.5 space-y-2">
-                {d.proposedMemoryChanges.map((prop) => {
+                {d.proposedMemoryChanges.map((prop, idx) => {
                   const propId = prop.id;
                   const isProposedScope = prop.scope === "PROPOSED";
                   const checked = approvedProposalIds.includes(propId);
                   return (
                     <label
-                      key={propId}
+                      key={`${propId}-${idx}`}
                       className="flex items-start gap-2.5 rounded-lg border border-borderSubtle bg-canvas/70 p-2.5 text-xs text-slate-200"
                     >
                       <input
@@ -1494,8 +1565,8 @@ function BulletListSection({ title, items }: { title: string; items: string[] })
     <section>
       <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">{title}</h3>
       <ul className="mt-1.5 list-disc space-y-1 pl-5 text-xs leading-relaxed text-slate-200">
-        {items.map((item) => (
-          <li key={item}>{item}</li>
+        {items.map((item, idx) => (
+          <li key={`${item}-${idx}`}>{item}</li>
         ))}
       </ul>
     </section>
@@ -1512,9 +1583,9 @@ function CreativeDecisionsSection({ decisions }: { decisions: CreativeDecision[]
         Creative Decisions &amp; Boundaries ({decisions.length})
       </h3>
       <ul className="mt-2 space-y-1.5">
-        {decisions.map((decision) => (
+        {decisions.map((decision, idx) => (
           <li
-            key={decision.id}
+            key={`${decision.id}-${idx}`}
             className="flex flex-wrap items-start justify-between gap-2 rounded-lg border border-borderSubtle bg-surface/60 px-2.5 py-2 text-xs"
           >
             <div className="min-w-0 flex-1">

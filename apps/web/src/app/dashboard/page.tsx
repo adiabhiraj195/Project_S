@@ -1,7 +1,6 @@
 "use client";
 
 import Link from "next/link";
-import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useMemo, useState } from "react";
 import { AppShell } from "../../components/AppShell";
 import { useRequireAuth } from "../../components/AuthProvider";
@@ -20,18 +19,20 @@ import {
   UniverseStatusBadge,
 } from "../../components/StatusBadge";
 import { ApiClientError, apiClient } from "../../lib/api-client";
+import { useUrlSearchParamState } from "../../lib/use-url-search-param-state";
 import type { EpisodeSummaryDto, GenerationRunDto, UniverseDto } from "../../lib/types";
 
 type DashboardView = "all" | "universes" | "episodes" | "runs";
 
+const resolveDashboardView = (raw: string | null): DashboardView =>
+  raw === "universes" || raw === "episodes" || raw === "runs" ? raw : "all";
+
 function DashboardContent() {
   const { user, loading: authLoading } = useRequireAuth();
-  const router = useRouter();
-  const searchParams = useSearchParams();
-
-  const rawView = searchParams.get("view");
-  const activeView: DashboardView =
-    rawView === "universes" || rawView === "episodes" || rawView === "runs" ? rawView : "all";
+  const [activeView, setActiveView] = useUrlSearchParamState<DashboardView>(
+    "view",
+    resolveDashboardView,
+  );
 
   const [universes, setUniverses] = useState<UniverseDto[]>([]);
   const [runs, setRuns] = useState<GenerationRunDto[]>([]);
@@ -78,7 +79,7 @@ function DashboardContent() {
   }, [user]);
 
   const setView = (view: DashboardView) => {
-    router.push(view === "all" ? "/dashboard" : `/dashboard?view=${view}`);
+    setActiveView(view, view === "all" ? "/dashboard" : `/dashboard?view=${view}`);
   };
 
   const universeNameMap = useMemo(() => new Map(universes.map((u) => [u.id, u.name])), [universes]);
@@ -242,9 +243,9 @@ function DashboardContent() {
                   type="button"
                   aria-pressed={activeView === item.id}
                   onClick={() => setView(item.id)}
-                  className={`rounded-lg px-3 py-1.5 text-xs font-medium transition ${
+                  className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
                     activeView === item.id
-                      ? "bg-accent text-slate-950 font-semibold"
+                      ? "bg-accent text-slate-950"
                       : "text-slate-300 hover:bg-surfaceElevated hover:text-white"
                   }`}
                 >

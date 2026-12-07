@@ -5,6 +5,7 @@ import {
   createCreationSessionRequestSchema,
   creationProgressEventSchema,
   creativeBriefSchema,
+  decideChangePlanRequestSchema,
   episodeDraftArtifactSchema,
   episodeRoadmapArtifactSchema,
   patchCreationArtifactRequestSchema,
@@ -12,12 +13,15 @@ import {
   sendCreationMessageRequestSchema,
   sessionCreativeStateSchema,
   storyArcArtifactSchema,
+  storyArcPlanSchema,
   storyConceptArtifactSchema,
   universeBibleSchema,
   universeCreationBriefArtifactSchema,
   universeCreationInputSchema,
   worldFoundationArtifactSchema,
   type ApproveCreationArtifactRequest,
+  type ArcRestructureProposal,
+  type ArtifactPatch,
   type CreateCreationSessionRequest,
   type CreationAnalyticsEventName,
   type CreationAnalyticsSummary,
@@ -32,9 +36,14 @@ import {
   type CreationStage,
   type CreativeBrief,
   type CreativeDecision,
+  type DecideChangePlanRequest,
+  type EpisodeRoadmapArtifact,
   type PatchCreationArtifactRequest,
   type SendCreationMessageRequest,
   type SendCreationMessageResponse,
+  type StoryArcPlan,
+  type StoryChangePlan,
+  type StoryDependency,
   type UniverseBible,
   type UniverseCreationAuthorization,
   type UniverseCreationBriefArtifact,
@@ -55,12 +64,15 @@ import type {
   CreationSessionEntity,
   GenerationRunEntity,
   RepositoryRegistry,
+  StoryChangePlanEntity,
+  StoryDependencyEntity,
   UnitOfWork,
   UniverseCreationAuthorizationEntity,
 } from "../repositories.js";
 import { renderStructuredEpisode } from "../rules/episode-renderer.js";
 import { countFormatWordCount, countWords } from "../rules/word-count.js";
 import { requireOwnedUniverse } from "./authorization.js";
+import { computeEpisodeImpactForArcChange, isProtectedEpisodeStatus } from "../rules/arc-intelligence.js";
 import {
   applyArtifactPatches,
   assertValidStageTransition,
@@ -73,6 +85,7 @@ import {
   validateApprovalGate,
   validateArtifactContent,
 } from "../rules/creation-state-machine.js";
+import { extractDeterministicStoryDependencies } from "../rules/story-dependency-graph.js";
 import {
   generateUniverseCreationBrief,
   validateUniverseCreationAuthorization,
@@ -112,12 +125,14 @@ export function compileUniverseCreationInput(params: {
       .trim()
       .slice(0, 100),
     subgenres: (concept.subgenres.length > 0 ? concept.subgenres : brief.subgenres).slice(0, 10),
-    tone: (universeBrief?.tone || concept.tone || brief.tone || "Atmospheric and suspenseful")
+    tone: (universeBrief?.tone || concept.tone || brief.tone || "Character-driven and cohesive")
       .trim()
       .slice(0, 300),
-    targetAudience: (concept.targetAudience || brief.targetAudience || "Adult")
-      .trim()
-      .slice(0, 200),
+    targetAudience: (() => {
+      const rawAudience = concept.targetAudience ?? brief.targetAudience ?? null;
+      const trimmed = typeof rawAudience === "string" ? rawAudience.trim().slice(0, 200) : "";
+      return trimmed.length > 0 ? trimmed : null;
+    })(),
     contentBoundaries: concept.contentBoundaries,
     inspiration:
       brief.themes.length > 0 ? `Themes: ${brief.themes.join(", ")}`.slice(0, 2950) : undefined,
@@ -159,7 +174,57 @@ export function toCreativeDecisionDto(entity: CreationDecisionEntity): CreativeD
     revision: entity.revision,
     ...(entity.artifactType ? { artifactType: entity.artifactType } : {}),
     ...(entity.artifactRevision ? { artifactRevision: entity.artifactRevision } : {}),
+    ...(entity.sourceMessageId ? { sourceMessageId: entity.sourceMessageId } : {}),
+    ...(entity.confidence !== null && entity.confidence !== undefined
+      ? { confidence: entity.confidence }
+      : {}),
+    ...(entity.relatedDecisionIds && entity.relatedDecisionIds.length > 0
+      ? { relatedDecisionIds: entity.relatedDecisionIds }
+      : {}),
+    ...(entity.supersededByDecisionId
+      ? { supersededByDecisionId: entity.supersededByDecisionId }
+      : {}),
     decidedAt: entity.createdAt.toISOString(),
+    updatedAt: entity.updatedAt.toISOString(),
+  };
+}
+
+export function toStoryDependencyDto(entity: StoryDependencyEntity): StoryDependency {
+  return {
+    id: entity.id,
+    sessionId: entity.sessionId,
+    sourceType: entity.sourceType,
+    sourceId: entity.sourceId,
+    sourceField: entity.sourceField,
+    targetType: entity.targetType,
+    targetId: entity.targetId,
+    targetField: entity.targetField,
+    dependencyType: entity.dependencyType,
+    description: entity.description,
+    provenance: entity.provenance,
+    confidence: entity.confidence,
+    status: entity.status,
+    createdAt: entity.createdAt.toISOString(),
+    updatedAt: entity.updatedAt.toISOString(),
+  };
+}
+
+export function toStoryChangePlanDto(entity: StoryChangePlanEntity): StoryChangePlan {
+  return {
+    id: entity.id,
+    sessionId: entity.sessionId,
+    title: entity.title,
+    summary: entity.summary,
+    creativeRationale: entity.creativeRationale,
+    tradeoffs: entity.tradeoffs,
+    scope: entity.scope,
+    status: entity.status,
+    impactReport: entity.impactReport,
+    operations: entity.operations,
+    ...(entity.sourceMessageId ? { sourceMessageId: entity.sourceMessageId } : {}),
+    ...(entity.approvedMessageId ? { approvedMessageId: entity.approvedMessageId } : {}),
+    ...(entity.executionSummary ? { executionSummary: entity.executionSummary } : {}),
+    createdAt: entity.createdAt.toISOString(),
     updatedAt: entity.updatedAt.toISOString(),
   };
 }
@@ -347,7 +412,7 @@ export class CreationSessionService {
           genre: universe.genre,
           subgenres: universe.subgenres,
           tone: universe.tone,
-          targetAudience: universe.targetAudience,
+          targetAudience: universe.targetAudience.trim() ? universe.targetAudience.trim() : null,
           contentBoundaries: universe.contentBoundaries,
           centralConflict: universe.centralConflicts[0] ?? undefined,
         });
@@ -492,6 +557,9 @@ export class CreationSessionService {
         analyticsEvents,
         decisions,
         universeAuthorization,
+        storyDependencies,
+        pendingChangePlan,
+        changePlans,
       ] = await Promise.all([
         repos.creationArtifacts.listLatestBySession(session.id),
         repos.creationMessages.listBySession(session.id, { limit: 150, order: "asc" }),
@@ -508,6 +576,15 @@ export class CreationSessionService {
         repos.universeAuthorizations
           ? repos.universeAuthorizations.findLatestBySession(session.id)
           : Promise.resolve(null),
+        repos.storyDependencies
+          ? repos.storyDependencies.listBySession(session.id, { status: "active" })
+          : Promise.resolve([]),
+        repos.storyChangePlans
+          ? repos.storyChangePlans.findPendingBySession(session.id)
+          : Promise.resolve(null),
+        repos.storyChangePlans
+          ? repos.storyChangePlans.listBySession(session.id, { limit: 10 })
+          : Promise.resolve([]),
       ]);
 
       const resolvedActiveArtifact =
@@ -537,6 +614,11 @@ export class CreationSessionService {
           latestMessage,
         }),
         analytics: summarizeCreationAnalytics(session.id, analyticsEvents),
+        storyDependencies: storyDependencies.map(toStoryDependencyDto),
+        pendingChangePlan: pendingChangePlan ? toStoryChangePlanDto(pendingChangePlan) : null,
+        changePlans: changePlans.map(toStoryChangePlanDto),
+        conversationSummary: creativeState.conversationSummary ?? null,
+        creatorPreferences: creativeState.creatorPreferences ?? [],
       };
     });
   }
@@ -870,6 +952,7 @@ export class CreationSessionService {
           themes: concept.themes,
           requestedFormat: concept.targetFormat,
           requestedDurationMinutes: concept.targetDurationMinutes,
+          targetEpisodeCount: concept.targetEpisodeCount,
           ...(sourceMode === "direct_user"
             ? {
                 addAcceptedDecisions: [
@@ -943,11 +1026,54 @@ export class CreationSessionService {
                         },
                       ]
                     : []),
-                  ...(changedFields.includes("targetAudience")
+                  ...(changedFields.includes("targetAudience") && concept.targetAudience
                     ? [
                         {
                           field: "targetAudience",
                           value: concept.targetAudience,
+                          source: "user" as const,
+                          decidedAt,
+                        },
+                      ]
+                    : []),
+                  ...(changedFields.includes("targetFormat") && concept.targetFormat
+                    ? [
+                        {
+                          field: "requestedFormat",
+                          value: concept.targetFormat,
+                          source: "user" as const,
+                          decidedAt,
+                        },
+                      ]
+                    : []),
+                  ...(changedFields.includes("targetDurationMinutes") &&
+                  concept.targetDurationMinutes !== null
+                    ? [
+                        {
+                          field: "requestedDurationMinutes",
+                          value: String(concept.targetDurationMinutes),
+                          source: "user" as const,
+                          decidedAt,
+                        },
+                      ]
+                    : []),
+                  ...(changedFields.includes("targetEpisodeCount") &&
+                  concept.targetEpisodeCount !== null
+                    ? [
+                        {
+                          field: "targetEpisodeCount",
+                          value: String(concept.targetEpisodeCount),
+                          source: "user" as const,
+                          decidedAt,
+                        },
+                      ]
+                    : []),
+                  ...(changedFields.includes("contentBoundaries") &&
+                  concept.contentBoundaries.ageRating
+                    ? [
+                        {
+                          field: "ageRating",
+                          value: concept.contentBoundaries.ageRating,
                           source: "user" as const,
                           decidedAt,
                         },
@@ -1201,6 +1327,7 @@ export class CreationSessionService {
         themes: concept.themes,
         requestedFormat: concept.targetFormat,
         requestedDurationMinutes: concept.targetDurationMinutes,
+        targetEpisodeCount: concept.targetEpisodeCount,
       });
 
       const generatedBrief = customBriefOverride
@@ -1427,7 +1554,7 @@ export class CreationSessionService {
               name: universeBrief.workingUniverseTitle,
               genre: universeBrief.genre || preparedUniverseInput.genre,
               tone: universeBrief.tone || preparedUniverseInput.tone,
-              targetAudience: concept.targetAudience || preparedUniverseInput.targetAudience,
+              targetAudience: concept.targetAudience ?? preparedUniverseInput.targetAudience ?? null,
               contentBoundaries: concept.contentBoundaries,
               idempotencyKey: runIdempotencyKey,
             })
@@ -1449,7 +1576,7 @@ export class CreationSessionService {
           genre: universeBrief.genre,
           subgenres: concept.subgenres,
           tone: universeBrief.tone,
-          targetAudience: concept.targetAudience,
+          targetAudience: concept.targetAudience ?? "",
           contentBoundaries: concept.contentBoundaries,
           worldOverview: universeBrief.settingDirection,
           geographySummary: universeBrief.settingDirection,
@@ -1508,6 +1635,7 @@ export class CreationSessionService {
               centralConflict: concept.centralConflict,
               requestedFormat: concept.targetFormat,
               requestedDurationMinutes: concept.targetDurationMinutes,
+              targetEpisodeCount: concept.targetEpisodeCount,
             }),
           },
           session.version,
@@ -1850,7 +1978,7 @@ export class CreationSessionService {
           genre: worldFoundation.genre,
           subgenres: worldFoundation.subgenres,
           tone: worldFoundation.tone,
-          targetAudience: worldFoundation.targetAudience,
+          targetAudience: worldFoundation.targetAudience ?? "",
           contentBoundaries: worldFoundation.contentBoundaries,
           worldOverview: worldFoundation.worldOverview,
           geographySummary: worldFoundation.geographySummary,
@@ -1918,6 +2046,7 @@ export class CreationSessionService {
       majorRevelations: arcData.majorRevelations,
       unresolvedPlotThreads: arcData.unresolvedPlotThreads,
       roadmap: roadmapData.items,
+      ...(arcData.narrativeStructure ? { narrativeStructure: arcData.narrativeStructure } : {}),
     };
 
     if (session.activeGenerationRunId) {
@@ -1954,30 +2083,136 @@ export class CreationSessionService {
             objectives: p.objectives,
           })),
         );
-        await repos.storyArcs.replaceRoadmapItems(
-          storyArc.id,
-          roadmapData.items.map((item) => ({
-            sequence: item.sequence,
-            title: item.title,
-            premise: item.premise,
-            objective: item.objective,
-            requiredSetup: item.requiredSetup,
-            expectedPayoff: item.expectedPayoff,
-            dependencies: item.dependencies,
-            focusCharacterIds: item.focusCharacterIds,
-            plotThreadIds: item.plotThreadIds,
-            expectedCharacterDevelopment: item.expectedCharacterDevelopment,
-            endingType: item.endingType,
-            estimatedDurationMinutes: item.estimatedDurationMinutes,
-            status: item.status,
-          })),
-        );
+        await this.syncStoryArcRoadmapInPlace(repos, storyArc.universeId, storyArc.id, roadmapData.items);
         await repos.storyArcs.createVersion({
           storyArcId: storyArc.id,
           version: nextVersion,
           snapshot: combinedPlan,
           changeSummary,
         });
+      }
+    }
+  }
+
+  private async syncStoryArcRoadmapInPlace(
+    repos: RepositoryRegistry,
+    universeId: string,
+    storyArcId: string,
+    desiredItems: Array<EpisodeRoadmapArtifact["items"][number]>,
+  ): Promise<void> {
+    const existingItems = await repos.storyArcs.listRoadmapItems(storyArcId);
+    if (existingItems.length === 0) {
+      await repos.storyArcs.replaceRoadmapItems(
+        storyArcId,
+        desiredItems.map((item) => ({
+          sequence: item.sequence,
+          title: item.title,
+          premise: item.premise,
+          objective: item.objective,
+          requiredSetup: item.requiredSetup,
+          expectedPayoff: item.expectedPayoff,
+          dependencies: item.dependencies,
+          focusCharacterIds: item.focusCharacterIds,
+          plotThreadIds: item.plotThreadIds,
+          expectedCharacterDevelopment: item.expectedCharacterDevelopment,
+          endingType: item.endingType,
+          estimatedDurationMinutes: item.estimatedDurationMinutes,
+          status: item.status,
+        })),
+      );
+      return;
+    }
+
+    const episodesPage = await repos.episodes.listByUniverse(universeId, {
+      limit: 100,
+      storyArcId,
+    });
+    const protectedRoadmapIds = new Set<string>();
+    for (const ep of episodesPage.items) {
+      if (ep.roadmapItemId && isProtectedEpisodeStatus(ep.status)) {
+        protectedRoadmapIds.add(ep.roadmapItemId);
+      }
+    }
+
+    for (const existing of existingItems) {
+      await repos.storyArcs.updateRoadmapItem(existing.id, {
+        sequence: existing.sequence + 10000,
+      });
+    }
+
+    const unmatched = new Set(existingItems.map((item) => item.id));
+    const existingById = new Map(existingItems.map((item) => [item.id, item]));
+    const existingBySeq = new Map(existingItems.map((item) => [item.sequence, item]));
+
+    for (const item of desiredItems) {
+      let targetRow = existingById.get(item.id);
+      if (!targetRow || !unmatched.has(targetRow.id)) {
+        const bySeq = existingBySeq.get(item.sequence);
+        if (bySeq && unmatched.has(bySeq.id)) {
+          targetRow = bySeq;
+        } else {
+          const firstAvailableId = unmatched.values().next().value;
+          if (firstAvailableId && !protectedRoadmapIds.has(firstAvailableId)) {
+            targetRow = existingById.get(firstAvailableId);
+          } else {
+            targetRow = undefined;
+          }
+        }
+      }
+
+      if (targetRow) {
+        unmatched.delete(targetRow.id);
+        await repos.storyArcs.updateRoadmapItem(targetRow.id, {
+          sequence: item.sequence,
+          title: item.title,
+          premise: item.premise,
+          objective: item.objective,
+          requiredSetup: item.requiredSetup,
+          expectedPayoff: item.expectedPayoff,
+          dependencies: item.dependencies,
+          focusCharacterIds: item.focusCharacterIds,
+          plotThreadIds: item.plotThreadIds,
+          expectedCharacterDevelopment: item.expectedCharacterDevelopment,
+          endingType: item.endingType,
+          estimatedDurationMinutes: item.estimatedDurationMinutes,
+          status: item.status,
+        });
+      } else {
+        await repos.storyArcs.createRoadmapItem({
+          storyArcId,
+          sequence: item.sequence,
+          title: item.title,
+          premise: item.premise,
+          objective: item.objective,
+          requiredSetup: item.requiredSetup,
+          expectedPayoff: item.expectedPayoff,
+          dependencies: item.dependencies,
+          focusCharacterIds: item.focusCharacterIds,
+          plotThreadIds: item.plotThreadIds,
+          expectedCharacterDevelopment: item.expectedCharacterDevelopment,
+          endingType: item.endingType,
+          estimatedDurationMinutes: item.estimatedDurationMinutes,
+          status: item.status,
+        });
+      }
+    }
+
+    let overflowSeq = desiredItems.length + 1;
+    for (const leftoverId of unmatched) {
+      if (protectedRoadmapIds.has(leftoverId)) {
+        await repos.storyArcs.updateRoadmapItem(leftoverId, {
+          sequence: overflowSeq,
+        });
+        overflowSeq += 1;
+        continue;
+      }
+      if (repos.storyArcs.deleteRoadmapItem) {
+        await repos.storyArcs.deleteRoadmapItem(leftoverId);
+      } else {
+        await repos.storyArcs.updateRoadmapItem(leftoverId, {
+          sequence: overflowSeq,
+        });
+        overflowSeq += 1;
       }
     }
   }
@@ -2100,6 +2335,453 @@ export class CreationSessionService {
       structuredContent: nextStructured,
       renderedContent: nextRendered,
       renderedEpisode,
+    });
+  }
+
+  async approveChangePlan(
+    userId: string,
+    sessionId: string,
+    planId: string,
+    rawInput?: DecideChangePlanRequest,
+  ): Promise<StoryChangePlan> {
+    const input = decideChangePlanRequestSchema.parse(rawInput ?? {});
+    return this.uow.runInTransaction(async (repos) => {
+      const session = await this.requireOwnedSession(repos, userId, sessionId);
+      if (!repos.storyChangePlans) {
+        throw new ValidationError("Story change plans repository is not configured.");
+      }
+      const plan = await repos.storyChangePlans.findById(planId);
+      if (!plan || plan.sessionId !== session.id) {
+        throw new NotFoundError(`StoryChangePlan '${planId}' not found.`);
+      }
+      if (plan.status !== "proposed") {
+        throw new ConflictError(
+          `Change plan '${plan.title}' is '${plan.status}' and cannot be approved.`,
+        );
+      }
+
+      let approvedMessageId: string | null = null;
+      if (input.feedback) {
+        const msgResult = await repos.creationMessages.create({
+          sessionId: session.id,
+          role: "user",
+          messageType: "text",
+          content: input.feedback,
+          clientMessageId: input.clientMessageId ?? null,
+        });
+        approvedMessageId = msgResult.message.id;
+      }
+
+      const updated = await repos.storyChangePlans.updateStatus(plan.id, {
+        status: "approved",
+        approvedMessageId,
+      });
+
+      await repos.creationAnalytics.record({
+        sessionId: session.id,
+        userId,
+        eventName: "change_plan_approved",
+        stage: session.stage,
+        metadata: {
+          planId: plan.id,
+          scope: plan.scope,
+        },
+      });
+
+      return toStoryChangePlanDto(updated);
+    });
+  }
+
+  async rejectChangePlan(
+    userId: string,
+    sessionId: string,
+    planId: string,
+    rawInput?: DecideChangePlanRequest,
+  ): Promise<StoryChangePlan> {
+    const input = decideChangePlanRequestSchema.parse(rawInput ?? {});
+    return this.uow.runInTransaction(async (repos) => {
+      const session = await this.requireOwnedSession(repos, userId, sessionId);
+      if (!repos.storyChangePlans) {
+        throw new ValidationError("Story change plans repository is not configured.");
+      }
+      const plan = await repos.storyChangePlans.findById(planId);
+      if (!plan || plan.sessionId !== session.id) {
+        throw new NotFoundError(`StoryChangePlan '${planId}' not found.`);
+      }
+      if (plan.status === "executed" || plan.status === "rejected") {
+        return toStoryChangePlanDto(plan);
+      }
+
+      const updated = await repos.storyChangePlans.updateStatus(plan.id, {
+        status: "rejected",
+        executionSummary: input.feedback ?? "Rejected by creator.",
+      });
+
+      const currentState = session.creativeState ?? sessionCreativeStateSchema.parse({});
+      await repos.creationSessions.update(
+        session.id,
+        {
+          creativeState: {
+            ...currentState,
+            activeChangePlanId: null,
+          },
+        },
+        session.version,
+      );
+
+      await repos.creationMessages.create({
+        sessionId: session.id,
+        role: "assistant",
+        messageType: "text",
+        content: input.feedback
+          ? `Understood — I've set aside the proposed change plan ("${plan.title}") per your feedback: ${input.feedback}. Nothing in your canon was modified.`
+          : `Understood — I've cancelled the proposed change plan ("${plan.title}"). Your existing story canon remains unchanged.`,
+      });
+
+      await repos.creationAnalytics.record({
+        sessionId: session.id,
+        userId,
+        eventName: "change_plan_rejected",
+        stage: session.stage,
+        metadata: { planId: plan.id },
+      });
+
+      return toStoryChangePlanDto(updated);
+    });
+  }
+
+  async applyStructuralArcRestructure(
+    userId: string,
+    sessionId: string,
+    params: {
+      restructuredPlan: StoryArcPlan;
+      proposal: ArcRestructureProposal;
+      changeSummary: string;
+    },
+  ): Promise<{
+    storyArcArtifact: CreationArtifactDto;
+    roadmapArtifact: CreationArtifactDto;
+    impactReport: ArcRestructureProposal;
+  }> {
+    const validatedPlan = storyArcPlanSchema.parse(params.restructuredPlan);
+    return this.uow.runInTransaction(async (repos) => {
+      const session = await this.requireOwnedSession(repos, userId, sessionId);
+      const existingArcArtifact = await repos.creationArtifacts.findLatestByType(
+        session.id,
+        "story_arc",
+      );
+      const existingRoadmapArtifact = await repos.creationArtifacts.findLatestByType(
+        session.id,
+        "episode_roadmap",
+      );
+
+      const existingEpisodes =
+        session.universeId && session.storyArcId
+          ? (
+              await repos.episodes.listByUniverse(session.universeId, {
+                limit: 100,
+                storyArcId: session.storyArcId,
+              })
+            ).items
+          : [];
+
+      const impact = computeEpisodeImpactForArcChange({
+        operation: params.proposal.operation,
+        parameters: params.proposal.parameters,
+        roadmapItems: validatedPlan.roadmap,
+        existingEpisodes,
+      });
+
+      if (!impact.preservesApprovedEpisodes) {
+        throw new ConflictError(
+          `Structural arc change affects approved/published episodes and requires manual review first: ${impact.protectedWarnings.join(" ")}`,
+        );
+      }
+
+      const arcContent = validateArtifactContent("story_arc", {
+        ...(existingArcArtifact?.content ?? {}),
+        storyArcId: session.storyArcId ?? undefined,
+        name: validatedPlan.name,
+        synopsis: validatedPlan.synopsis,
+        centralConflict: validatedPlan.centralConflict,
+        theme: validatedPlan.theme,
+        tone: validatedPlan.tone,
+        stakes: validatedPlan.stakes,
+        mainDramaticQuestion: validatedPlan.mainDramaticQuestion,
+        primaryAntagonists: validatedPlan.primaryAntagonists,
+        secondaryAntagonists: validatedPlan.secondaryAntagonists,
+        beginningState: validatedPlan.beginningState,
+        middleState: validatedPlan.middleState,
+        endState: validatedPlan.endState,
+        phases: validatedPlan.phases,
+        characterJourneys: validatedPlan.characterJourneys,
+        milestones: validatedPlan.milestones,
+        majorRevelations: validatedPlan.majorRevelations,
+        unresolvedPlotThreads: validatedPlan.unresolvedPlotThreads,
+        ...(validatedPlan.narrativeStructure
+          ? { narrativeStructure: validatedPlan.narrativeStructure }
+          : {}),
+      });
+
+      const roadmapContent = validateArtifactContent("episode_roadmap", {
+        ...(existingRoadmapArtifact?.content ?? {}),
+        storyArcId: session.storyArcId ?? undefined,
+        arcName: validatedPlan.name,
+        items: validatedPlan.roadmap,
+      });
+
+      const arcStatus =
+        existingArcArtifact?.status === "approved" ? "in_review" : (existingArcArtifact?.status ?? "in_review");
+      const newArcArtifact = await repos.creationArtifacts.createRevision({
+        sessionId: session.id,
+        artifactType: "story_arc",
+        status: arcStatus,
+        source: "mixed",
+        title: `Story Arc: ${validatedPlan.name}`,
+        content: arcContent,
+        changeSummary: params.changeSummary,
+        linkedEntityType: session.storyArcId ? "story_arc" : null,
+        linkedEntityId: session.storyArcId ?? null,
+      });
+      await repos.creationArtifacts.markPreviousSuperseded(
+        session.id,
+        "story_arc",
+        newArcArtifact.id,
+      );
+
+      const roadmapStatus =
+        existingRoadmapArtifact?.status === "approved"
+          ? "in_review"
+          : (existingRoadmapArtifact?.status ?? "in_review");
+      const newRoadmapArtifact = await repos.creationArtifacts.createRevision({
+        sessionId: session.id,
+        artifactType: "episode_roadmap",
+        status: roadmapStatus,
+        source: "mixed",
+        title: `Episode Roadmap: ${validatedPlan.name}`,
+        content: roadmapContent,
+        changeSummary: params.changeSummary,
+        linkedEntityType: session.storyArcId ? "story_arc" : null,
+        linkedEntityId: session.storyArcId ?? null,
+      });
+      await repos.creationArtifacts.markPreviousSuperseded(
+        session.id,
+        "episode_roadmap",
+        newRoadmapArtifact.id,
+      );
+
+      await this.syncDraftArcFromArtifacts(repos, {
+        session,
+        editedArtifact: newArcArtifact,
+        changeSummary: params.changeSummary,
+      });
+
+      const refreshedArtifacts = await repos.creationArtifacts.listLatestBySession(session.id);
+      const decisions = repos.creationDecisions
+        ? await repos.creationDecisions.listBySession(session.id)
+        : [];
+      if (repos.storyDependencies) {
+        const deps = extractDeterministicStoryDependencies({
+          stage: session.stage,
+          artifacts: refreshedArtifacts,
+          decisions,
+        });
+        await repos.storyDependencies.upsertMany(session.id, deps);
+      }
+
+      await repos.creationAnalytics.record({
+        sessionId: session.id,
+        userId,
+        eventName: "arc_restructured",
+        stage: session.stage,
+        artifactType: "story_arc",
+        metadata: {
+          operation: params.proposal.operation,
+          beforeEpisodeCount: params.proposal.beforeEpisodeCount,
+          afterEpisodeCount: validatedPlan.roadmap.length,
+        },
+      });
+
+      return {
+        storyArcArtifact: toCreationArtifactDto(newArcArtifact),
+        roadmapArtifact: toCreationArtifactDto(newRoadmapArtifact),
+        impactReport: {
+          ...params.proposal,
+          episodeImpacts: impact.episodeImpacts,
+          preservesApprovedEpisodes: impact.preservesApprovedEpisodes,
+          afterEpisodeCount: validatedPlan.roadmap.length,
+        },
+      };
+    });
+  }
+
+  async executeApprovedChangePlanDeterministically(
+    userId: string,
+    sessionId: string,
+    planId: string,
+  ): Promise<{
+    plan: StoryChangePlan;
+    updatedArtifacts: CreationArtifactDto[];
+  }> {
+    return this.uow.runInTransaction(async (repos) => {
+      const session = await this.requireOwnedSession(repos, userId, sessionId);
+      if (!repos.storyChangePlans) {
+        throw new ValidationError("Story change plans repository is not configured.");
+      }
+      const plan = await repos.storyChangePlans.findById(planId);
+      if (!plan || plan.sessionId !== session.id) {
+        throw new NotFoundError(`StoryChangePlan '${planId}' not found.`);
+      }
+      if (plan.status !== "approved" && plan.status !== "executing") {
+        throw new ConflictError(`Change plan '${plan.title}' must be approved before execution.`);
+      }
+
+      await repos.storyChangePlans.updateStatus(plan.id, { status: "executing" });
+
+      const updatedArtifacts: CreationArtifactDto[] = [];
+      const sortedOps = [...plan.operations].sort((a, b) => a.executionOrder - b.executionOrder);
+      const updatedOps = sortedOps.map((op) => ({ ...op }));
+
+      for (const op of updatedOps) {
+        if (op.executed) continue;
+        if (op.operationType === "patch_artifact" && op.patches.length > 0) {
+          const currentArtifact = await repos.creationArtifacts.findLatestByType(
+            session.id,
+            op.targetArtifactType,
+          );
+          if (!currentArtifact) continue;
+
+          const rebasedPatches: ArtifactPatch[] = op.patches.map((p) => ({
+            ...p,
+            baseRevision: currentArtifact.revision,
+          }));
+          const patchResult = applyArtifactPatches({
+            artifactType: op.targetArtifactType,
+            baseRevision: currentArtifact.revision,
+            currentContent: currentArtifact.content,
+            patches: rebasedPatches,
+          });
+          let validatedContent = patchResult.content;
+          if (op.targetArtifactType === "episode_draft") {
+            validatedContent = await this.syncDraftEpisodeContentBeforeArtifact(repos, {
+              userId,
+              session,
+              candidateContent: validatedContent,
+              changeSummary: op.description,
+            });
+          }
+
+          const newArtifact = await repos.creationArtifacts.createRevision({
+            sessionId: session.id,
+            artifactType: op.targetArtifactType,
+            status: currentArtifact.status === "approved" ? "in_review" : currentArtifact.status,
+            source: "mixed",
+            title: currentArtifact.title,
+            content: validatedContent,
+            changeSummary: op.description,
+            linkedEntityType: currentArtifact.linkedEntityType,
+            linkedEntityId: currentArtifact.linkedEntityId,
+          });
+          await repos.creationArtifacts.markPreviousSuperseded(
+            session.id,
+            op.targetArtifactType,
+            newArtifact.id,
+          );
+
+          if (
+            op.targetArtifactType === "world_foundation" ||
+            op.targetArtifactType === "character_collection" ||
+            op.targetArtifactType === "relationship_overview"
+          ) {
+            const latestWorld =
+              op.targetArtifactType === "world_foundation"
+                ? newArtifact
+                : await repos.creationArtifacts.findLatestByType(session.id, "world_foundation");
+            const latestChars =
+              op.targetArtifactType === "character_collection"
+                ? newArtifact
+                : await repos.creationArtifacts.findLatestByType(
+                    session.id,
+                    "character_collection",
+                  );
+            const latestRels =
+              op.targetArtifactType === "relationship_overview"
+                ? newArtifact
+                : await repos.creationArtifacts.findLatestByType(
+                    session.id,
+                    "relationship_overview",
+                  );
+            if (latestWorld) {
+              const parsedWorld = worldFoundationArtifactSchema.parse(latestWorld.content);
+              const parsedChars = latestChars
+                ? characterCollectionArtifactSchema.parse(latestChars.content)
+                : null;
+              const parsedRels = latestRels
+                ? relationshipOverviewArtifactSchema.parse(latestRels.content)
+                : null;
+              await this.syncDraftUniverseFromArtifacts(repos, {
+                userId,
+                session,
+                worldFoundation: parsedWorld,
+                characterCollection: parsedChars,
+                relationshipOverview: parsedRels,
+                changeSummary: op.description,
+              });
+            }
+          } else if (
+            op.targetArtifactType === "story_arc" ||
+            op.targetArtifactType === "episode_roadmap"
+          ) {
+            await this.syncDraftArcFromArtifacts(repos, {
+              session,
+              editedArtifact: newArtifact,
+              changeSummary: op.description,
+            });
+          }
+
+          updatedArtifacts.push(toCreationArtifactDto(newArtifact));
+        }
+        op.executed = true;
+      }
+
+      const refreshedArtifacts = await repos.creationArtifacts.listLatestBySession(session.id);
+      const decisions = repos.creationDecisions
+        ? await repos.creationDecisions.listBySession(session.id)
+        : [];
+      if (repos.storyDependencies) {
+        const deps = extractDeterministicStoryDependencies({
+          stage: session.stage,
+          artifacts: refreshedArtifacts,
+          decisions,
+        });
+        await repos.storyDependencies.upsertMany(session.id, deps);
+      }
+
+      const executionSummary = `Applied ${updatedOps.filter((o) => o.executed).length} planned step(s); updated ${updatedArtifacts.length} artifact revision(s).`;
+      const executedPlan = await repos.storyChangePlans.updateStatus(plan.id, {
+        status: "executed",
+        executionSummary,
+        operations: updatedOps,
+      });
+
+      const currentState = session.creativeState ?? sessionCreativeStateSchema.parse({});
+      const latestUpdatedArtifact = updatedArtifacts[updatedArtifacts.length - 1];
+      await repos.creationSessions.update(
+        session.id,
+        {
+          ...(latestUpdatedArtifact ? { activeArtifactId: latestUpdatedArtifact.id } : {}),
+          creativeState: {
+            ...currentState,
+            activeChangePlanId: null,
+          },
+        },
+        session.version,
+      );
+
+      return {
+        plan: toStoryChangePlanDto(executedPlan),
+        updatedArtifacts,
+      };
     });
   }
 }

@@ -1,14 +1,22 @@
 "use client";
 
 import { useEffect, useRef } from "react";
-import type { CreationMessageDto, CreationProgressEvent, CreationStage } from "../../lib/types";
+import type {
+  ChangeImpactReport,
+  CreationMessageDto,
+  CreationProgressEvent,
+  CreationStage,
+  CreativeStrategy,
+  StoryExplanation,
+} from "../../lib/types";
 import { AlertTriangleIcon, LoaderIcon, SparklesIcon } from "../Icons";
+import { CopyActionButton, FormattedChatText, type ChatBubbleVariant } from "./FormattedChatText";
 
 const STARTER_CHIPS = [
   "A mystery series about lighthouse keepers navigating resonant storm anomalies",
   "A reluctant forensic archivist uncovers forged orbital telemetry in deep space",
   "Cozy supernatural fantasy bakery investigating midnight hauntings",
-  "Surprise me with an atmospheric audio-first thriller",
+  "Surprise me with an original mystery premise",
 ];
 
 function formatTime(iso: string): string {
@@ -25,6 +33,7 @@ export function ChatTimeline({
   progress,
   awaitingAssistant,
   onSelectStarter,
+  onSelectAlternative,
   onRetry,
 }: {
   messages: CreationMessageDto[];
@@ -32,12 +41,20 @@ export function ChatTimeline({
   progress: CreationProgressEvent | null;
   awaitingAssistant: boolean;
   onSelectStarter: (prompt: string) => Promise<void>;
+  onSelectAlternative?: (prompt: string) => Promise<void>;
   onRetry: () => Promise<void>;
 }) {
   const bottomRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+    const reducedMotion =
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    bottomRef.current?.scrollIntoView({
+      behavior: reducedMotion ? "auto" : "smooth",
+      block: "end",
+    });
   }, [messages.length, awaitingAssistant]);
 
   const showStarterChips = stage === "idea_capture" && messages.length <= 2;
@@ -51,13 +68,20 @@ export function ChatTimeline({
         const isUser = msg.role === "user";
         const isError = msg.messageType === "error";
         const isStatus = msg.messageType === "status";
+        const variant: ChatBubbleVariant = isUser
+          ? "user"
+          : isError
+            ? "error"
+            : isStatus
+              ? "status"
+              : "assistant";
 
         return (
           <div key={msg.id} className={`flex ${isUser ? "justify-end" : "justify-start"}`}>
             <article
               className={`max-w-[88%] rounded-2xl px-4 py-3 text-sm leading-relaxed ${
                 isUser
-                  ? "bg-accent text-slate-950 font-medium shadow-sm"
+                  ? "bg-accent text-slate-950 shadow-sm"
                   : isError
                     ? "border border-rose-500/40 bg-rose-950/60 text-rose-100"
                     : isStatus
@@ -65,14 +89,118 @@ export function ChatTimeline({
                       : "border border-borderSubtle bg-surfaceElevated text-slate-100"
               }`}
             >
-              <div className="mb-1 flex items-center justify-between gap-3 text-[11px] opacity-75">
+              <div className="mb-1.5 flex items-center justify-between gap-3 text-[11px] opacity-75">
                 <span className="font-semibold uppercase tracking-wide">
                   {isUser ? "You" : msg.role === "system" ? "Studio" : "Creative Director"}
                 </span>
-                <span>{formatTime(msg.createdAt)}</span>
+                <div className="flex items-center gap-1.5">
+                  <span>{formatTime(msg.createdAt)}</span>
+                  {!isUser && (
+                    <CopyActionButton
+                      text={msg.content}
+                      showIdleText={false}
+                      idleAriaLabel="Copy message"
+                      copiedAriaLabel="Message copied"
+                      className="inline-flex min-h-6 min-w-6 items-center gap-1 rounded-md px-1.5 py-0.5 text-[0.6875rem] font-medium opacity-75 transition hover:bg-white/10 hover:opacity-100 focus-visible:opacity-100"
+                    />
+                  )}
+                </div>
               </div>
 
-              <div className="whitespace-pre-wrap break-words">{msg.content}</div>
+              <FormattedChatText content={msg.content} variant={variant} />
+
+              {(() => {
+                const payload = msg.structuredPayload;
+                if (!payload || isUser) return null;
+                const hypotheticalOnly = payload["hypotheticalOnly"] === true;
+                const strategy = payload["creativeStrategy"] as CreativeStrategy | undefined;
+                const explanation = payload["storyExplanation"] as StoryExplanation | undefined;
+                const impactReport = payload["impactReport"] as ChangeImpactReport | undefined;
+                const formatPrompt = payload["formatPrompt"] as
+                  | {
+                      defaultFormat?: string;
+                      options?: Array<{
+                        id: string;
+                        displayName: string;
+                        description: string;
+                        isDefault?: boolean;
+                      }>;
+                    }
+                  | undefined;
+
+                return (
+                  <div className="mt-2.5 space-y-2 text-xs">
+                    {hypotheticalOnly && (
+                      <div className="inline-flex items-center gap-1 rounded-full border border-amber-500/40 bg-amber-950/50 px-2.5 py-0.5 text-[11px] font-medium text-amber-200">
+                        Hypothetical exploration — no story canon altered
+                      </div>
+                    )}
+
+                    {formatPrompt?.options && formatPrompt.options.length > 0 && (
+                      <div className="rounded-xl border border-accent/35 bg-canvas/70 p-2.5">
+                        <p className="mb-1.5 font-semibold uppercase tracking-wider text-amber-200">
+                          Choose Episode Format
+                        </p>
+                        <div className="flex flex-wrap gap-1.5">
+                          {formatPrompt.options.map((opt) => (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              onClick={() => void onSelectStarter(opt.displayName)}
+                              className={`rounded-lg border px-2.5 py-1 text-left text-[11px] font-medium transition ${
+                                opt.isDefault
+                                  ? "border-accent/70 bg-accent/15 text-amber-100 hover:bg-accent/25"
+                                  : "border-borderSubtle bg-surfaceElevated text-slate-200 hover:border-accent hover:text-white"
+                              }`}
+                            >
+                              {opt.displayName}
+                              {opt.isDefault ? " (Default)" : ""}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {strategy?.alternatives && strategy.alternatives.length > 0 && (
+                      <div className="rounded-xl border border-borderSubtle bg-canvas/60 p-2.5">
+                        <p className="mb-1.5 font-semibold uppercase tracking-wider text-slate-300">
+                          Explore an Alternative
+                        </p>
+                        <div className="flex flex-wrap gap-1.5">
+                          {strategy.alternatives.map((alt) => (
+                            <button
+                              key={alt.id}
+                              type="button"
+                              onClick={() =>
+                                void (onSelectAlternative ?? onSelectStarter)(
+                                  `Let's go with alternative "${alt.title}": ${alt.description}`,
+                                )
+                              }
+                              className="rounded-lg border border-borderSubtle bg-surfaceElevated px-2.5 py-1 text-left text-[11px] text-slate-200 transition hover:border-accent hover:text-white"
+                            >
+                              {alt.title}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {explanation && explanation.groundedArtifactReferences.length > 0 && (
+                      <div className="rounded-xl border border-borderSubtle bg-canvas/50 px-2.5 py-1.5 text-[11px] text-slate-400">
+                        Canon sources: {explanation.groundedArtifactReferences.join(" · ")}
+                      </div>
+                    )}
+
+                    {impactReport && impactReport.impacts.length > 0 && (
+                      <div className="rounded-xl border border-amber-500/30 bg-amber-950/30 p-2.5 text-[11px] text-amber-100">
+                        Impact scope: {impactReport.scope.replace(/_/g, " ")} (
+                        {impactReport.impacts.length} affected item
+                        {impactReport.impacts.length === 1 ? "" : "s"})
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
 
               {isError && (
                 <button

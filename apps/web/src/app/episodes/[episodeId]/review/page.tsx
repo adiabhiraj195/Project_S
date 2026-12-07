@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useParams, useRouter, useSearchParams } from "next/navigation";
+import { useParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useMemo, useState, type SyntheticEvent } from "react";
 import type { EventScope, OutputFormat, StructuredEpisode } from "@story-engine/contracts";
 import { AppShell } from "../../../../components/AppShell";
@@ -26,6 +26,7 @@ import { GenerateAnotherFormatDialog } from "../../../../components/episode/Gene
 import { RejectDraftDialog } from "../../../../components/universe/RejectDraftDialog";
 import { ApiClientError, apiClient } from "../../../../lib/api-client";
 import { getEpisodeFormatLabel, getEpisodeFormatOptions } from "../../../../lib/episode-formats";
+import { replaceBrowserUrl, useUrlSearchParamState } from "../../../../lib/use-url-search-param-state";
 import type {
   CanonicalOutputFormat,
   CharacterDto,
@@ -72,31 +73,22 @@ const DIMENSION_LABELS: Record<string, string> = {
   roadmapFulfillment: "Roadmap Fulfillment",
 };
 
+const resolveReviewTab = (raw: string | null): ReviewTab =>
+  raw && VALID_REVIEW_TABS.has(raw as ReviewTab) ? (raw as ReviewTab) : "script";
+
+const resolveOptionalVersionId = (raw: string | null): string | null =>
+  raw && raw.trim().length > 0 ? raw : null;
+
 function EpisodeReviewContent() {
   const { user, loading: authLoading } = useRequireAuth();
   const params = useParams<{ episodeId: string }>();
-  const router = useRouter();
-  const searchParams = useSearchParams();
   const episodeId = params.episodeId;
 
-  const urlTab = searchParams.get("tab") as ReviewTab | null;
-  const urlVersionId = searchParams.get("versionId");
-  const [tab, setTab] = useState<ReviewTab>(
-    urlTab && VALID_REVIEW_TABS.has(urlTab) ? urlTab : "script",
+  const [tab, setTab] = useUrlSearchParamState<ReviewTab>("tab", resolveReviewTab);
+  const [selectedVersionId, setSelectedVersionId] = useUrlSearchParamState<string | null>(
+    "versionId",
+    resolveOptionalVersionId,
   );
-  const [selectedVersionId, setSelectedVersionId] = useState<string | null>(urlVersionId);
-
-  useEffect(() => {
-    if (urlTab && VALID_REVIEW_TABS.has(urlTab) && urlTab !== tab) {
-      setTab(urlTab);
-    }
-  }, [urlTab, tab]);
-
-  useEffect(() => {
-    if (urlVersionId && urlVersionId !== selectedVersionId) {
-      setSelectedVersionId(urlVersionId);
-    }
-  }, [urlVersionId, selectedVersionId]);
 
   const buildStudioUrl = (nextTab: ReviewTab, nextVersionId: string | null): string => {
     const query = new URLSearchParams({ tab: nextTab });
@@ -107,8 +99,7 @@ function EpisodeReviewContent() {
   };
 
   const handleSelectTab = (nextTab: ReviewTab) => {
-    setTab(nextTab);
-    router.replace(buildStudioUrl(nextTab, selectedVersionId), { scroll: false });
+    setTab(nextTab, buildStudioUrl(nextTab, selectedVersionId));
   };
 
   const handleInspectVersion = (versionId: string | null, targetTab?: ReviewTab) => {
@@ -118,7 +109,7 @@ function EpisodeReviewContent() {
     if (targetTab) {
       setTab(nextTab);
     }
-    router.replace(buildStudioUrl(nextTab, versionId), { scroll: false });
+    replaceBrowserUrl(buildStudioUrl(nextTab, versionId));
   };
 
   const [episode, setEpisode] = useState<EpisodeDto | null>(null);
@@ -145,7 +136,7 @@ function EpisodeReviewContent() {
   // Regenerate drawer
   const [regenOpen, setRegenOpen] = useState(false);
   const [regenPrompt, setRegenPrompt] = useState("");
-  const [regenFormat, setRegenFormat] = useState<OutputFormat>("audio_drama");
+  const [regenFormat, setRegenFormat] = useState<OutputFormat>("novel_prose");
 
   // Script beat editor state
   const [editingScript, setEditingScript] = useState(false);
@@ -964,7 +955,11 @@ function EpisodeReviewContent() {
                     next.status === "awaiting_review" &&
                     typeof next.input["targetVersionId"] === "string"
                   ) {
-                    setSelectedVersionId(next.input["targetVersionId"]);
+                    const nextTargetVersionId = next.input["targetVersionId"];
+                    setSelectedVersionId(
+                      nextTargetVersionId,
+                      buildStudioUrl(tab, nextTargetVersionId),
+                    );
                   }
                   void loadStudio();
                 }
@@ -1024,7 +1019,7 @@ function EpisodeReviewContent() {
                       <ul className="mt-2 list-disc space-y-1 pl-5 text-slate-300">
                         {currentVersion.structuredContent.formatPayload.canonAnchors.map(
                           (anchor, idx) => (
-                            <li key={idx}>{anchor}</li>
+                            <li key={`${anchor}-${idx}`}>{anchor}</li>
                           ),
                         )}
                       </ul>
@@ -1066,20 +1061,21 @@ function EpisodeReviewContent() {
 
                     {editableStructured.scenes.map((scene, sIdx) => (
                       <section
-                        key={scene.id}
+                        key={`${scene.id}-${sIdx}`}
                         className="space-y-3 rounded-xl border border-borderSubtle bg-canvas p-4"
                       >
                         <h3 className="font-mono text-xs font-semibold text-accent">
                           Scene {scene.sequence}: {scene.heading}
                         </h3>
                         {scene.beats.map((beat, bIdx) => {
+                          const beatKey = `${beat.id}-${bIdx}`;
                           if (
                             beat.type !== "dialogue" &&
                             beat.type !== "narration" &&
                             beat.type !== "action"
                           ) {
                             return (
-                              <p key={beat.id} className="text-xs text-slate-400">
+                              <p key={beatKey} className="text-xs text-slate-400">
                                 [{beat.type}]{" "}
                                 {beat.type === "sound"
                                   ? beat.soundCue
@@ -1096,16 +1092,17 @@ function EpisodeReviewContent() {
                                 ? "Narration"
                                 : "Action";
                           const val = beat.type === "action" ? beat.description : beat.text;
+                          const beatInputId = `beat-${sIdx}-${scene.id}-${bIdx}-${beat.id}`;
                           return (
-                            <div key={beat.id}>
+                            <div key={beatKey}>
                               <label
-                                htmlFor={`beat-${scene.id}-${beat.id}`}
+                                htmlFor={beatInputId}
                                 className="block text-xs font-medium text-slate-300"
                               >
                                 {speakerLabel}
                               </label>
                               <textarea
-                                id={`beat-${scene.id}-${beat.id}`}
+                                id={beatInputId}
                                 rows={2}
                                 value={val}
                                 onChange={(e) => handleBeatTextChange(sIdx, bIdx, e.target.value)}
@@ -1202,14 +1199,16 @@ function EpisodeReviewContent() {
                     </div>
                     {currentVersion.qualityEvaluation.formatValidation.issues.length > 0 && (
                       <ul className="mt-2 space-y-1 text-slate-300">
-                        {currentVersion.qualityEvaluation.formatValidation.issues.map((issue) => (
-                          <li key={issue.id}>
-                            <span className="font-mono uppercase text-slate-400">
-                              [{issue.severity}]
-                            </span>{" "}
-                            {issue.message}
-                          </li>
-                        ))}
+                        {currentVersion.qualityEvaluation.formatValidation.issues.map(
+                          (issue, idx) => (
+                            <li key={`${issue.id}-${idx}`}>
+                              <span className="font-mono uppercase text-slate-400">
+                                [{issue.severity}]
+                              </span>{" "}
+                              {issue.message}
+                            </li>
+                          ),
+                        )}
                       </ul>
                     )}
                   </div>
@@ -1299,67 +1298,70 @@ function EpisodeReviewContent() {
                       </span>
                     </p>
                   ) : (
-                    currentVersion.storyPreservationReport.findings.map((finding) => (
-                      <div
-                        key={finding.id}
-                        className={`rounded-xl border p-4 ${
-                          finding.severity === "blocker"
-                            ? "border-rose-500/50 bg-rose-950/30"
-                            : finding.severity === "warning"
-                              ? "border-amber-500/40 bg-amber-950/20"
-                              : "border-borderSubtle bg-canvas"
-                        }`}
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                          <span className="font-semibold uppercase text-white">
-                            [{finding.severity}] {finding.category} ({finding.checkType})
-                          </span>
-                          {finding.targetLocationRef && (
-                            <span className="font-mono text-slate-400">
-                              {finding.targetLocationRef}
+                    currentVersion.storyPreservationReport.findings.map((finding, idx) => {
+                      const presInputId = `pres-note-${finding.id}-${idx}`;
+                      return (
+                        <div
+                          key={`${finding.id}-${idx}`}
+                          className={`rounded-xl border p-4 ${
+                            finding.severity === "blocker"
+                              ? "border-rose-500/50 bg-rose-950/30"
+                              : finding.severity === "warning"
+                                ? "border-amber-500/40 bg-amber-950/20"
+                                : "border-borderSubtle bg-canvas"
+                          }`}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                            <span className="font-semibold uppercase text-white">
+                              [{finding.severity}] {finding.category} ({finding.checkType})
                             </span>
+                            {finding.targetLocationRef && (
+                              <span className="font-mono text-slate-400">
+                                {finding.targetLocationRef}
+                              </span>
+                            )}
+                          </div>
+                          <p className="mt-1.5 text-slate-200">{finding.message}</p>
+                          {finding.sourceReference && (
+                            <p className="mt-1 text-xs text-slate-400">
+                              Source: {finding.sourceReference}
+                            </p>
+                          )}
+                          {finding.recommendedFix && (
+                            <p className="mt-1 text-xs text-amber-200/90">
+                              Recommended: {finding.recommendedFix}
+                            </p>
+                          )}
+                          {finding.severity === "warning" && !finding.acknowledgedAsIntentional && (
+                            <div className="mt-2">
+                              <label
+                                htmlFor={presInputId}
+                                className="block text-xs text-amber-200"
+                              >
+                                Adaptation Note (optional)
+                              </label>
+                              <input
+                                id={presInputId}
+                                value={warningNotes[finding.id] ?? ""}
+                                onChange={(e) =>
+                                  setWarningNotes((prev) => ({
+                                    ...prev,
+                                    [finding.id]: e.target.value,
+                                  }))
+                                }
+                                placeholder="Explain intentional format adaptation..."
+                                className="mt-1 w-full rounded-lg border border-borderSubtle bg-surface px-3 py-1.5 text-xs text-white"
+                              />
+                            </div>
+                          )}
+                          {finding.acknowledgedAsIntentional && (
+                            <p className="mt-2 text-xs text-emerald-300">
+                              ✓ Acknowledged: {finding.intentionalNote ?? "Intentional"}
+                            </p>
                           )}
                         </div>
-                        <p className="mt-1.5 text-slate-200">{finding.message}</p>
-                        {finding.sourceReference && (
-                          <p className="mt-1 text-xs text-slate-400">
-                            Source: {finding.sourceReference}
-                          </p>
-                        )}
-                        {finding.recommendedFix && (
-                          <p className="mt-1 text-xs text-amber-200/90">
-                            Recommended: {finding.recommendedFix}
-                          </p>
-                        )}
-                        {finding.severity === "warning" && !finding.acknowledgedAsIntentional && (
-                          <div className="mt-2">
-                            <label
-                              htmlFor={`pres-note-${finding.id}`}
-                              className="block text-xs text-amber-200"
-                            >
-                              Adaptation Note (optional)
-                            </label>
-                            <input
-                              id={`pres-note-${finding.id}`}
-                              value={warningNotes[finding.id] ?? ""}
-                              onChange={(e) =>
-                                setWarningNotes((prev) => ({
-                                  ...prev,
-                                  [finding.id]: e.target.value,
-                                }))
-                              }
-                              placeholder="Explain intentional format adaptation..."
-                              className="mt-1 w-full rounded-lg border border-borderSubtle bg-surface px-3 py-1.5 text-xs text-white"
-                            />
-                          </div>
-                        )}
-                        {finding.acknowledgedAsIntentional && (
-                          <p className="mt-2 text-xs text-emerald-300">
-                            ✓ Acknowledged: {finding.intentionalNote ?? "Intentional"}
-                          </p>
-                        )}
-                      </div>
-                    ))
+                      );
+                    })
                   )}
                 </div>
               )}
@@ -1381,63 +1383,66 @@ function EpisodeReviewContent() {
                 </p>
               ) : (
                 <div className="space-y-3">
-                  {currentVersion.continuityReport.findings.map((finding) => (
-                    <div
-                      key={finding.id}
-                      className={`rounded-xl border p-4 ${
-                        finding.severity === "blocker"
-                          ? "border-rose-500/50 bg-rose-950/30"
-                          : finding.severity === "warning"
-                            ? "border-amber-500/40 bg-amber-950/20"
-                            : "border-borderSubtle bg-canvas"
-                      }`}
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                        <span className="font-semibold uppercase text-white">
-                          [{finding.severity}] {finding.category} ({finding.checkType})
-                        </span>
-                        <span className="text-slate-400">
-                          Scene {finding.evidence[0]?.sceneId ?? "?"}
-                          {finding.evidence[0]?.beatId
-                            ? ` · Beat ${finding.evidence[0].beatId}`
-                            : ""}
-                        </span>
-                      </div>
-                      <p className="mt-1.5 text-slate-200">{finding.message}</p>
-                      {finding.evidence[0]?.quote && (
-                        <p className="mt-1 font-mono text-xs text-slate-400">
-                          “{finding.evidence[0].quote}”
-                        </p>
-                      )}
-                      {finding.severity === "warning" && !finding.acknowledgedAsIntentional && (
-                        <div className="mt-2">
-                          <label
-                            htmlFor={`note-${finding.id}`}
-                            className="block text-xs text-amber-200"
-                          >
-                            Intentional Warning Note (optional acknowledgment)
-                          </label>
-                          <input
-                            id={`note-${finding.id}`}
-                            value={warningNotes[finding.id] ?? ""}
-                            onChange={(e) =>
-                              setWarningNotes((prev) => ({
-                                ...prev,
-                                [finding.id]: e.target.value,
-                              }))
-                            }
-                            placeholder="Explain why this deviation is intentional..."
-                            className="mt-1 w-full rounded-lg border border-borderSubtle bg-surface px-3 py-1.5 text-xs text-white"
-                          />
+                  {currentVersion.continuityReport.findings.map((finding, idx) => {
+                    const noteInputId = `note-${finding.id}-${idx}`;
+                    return (
+                      <div
+                        key={`${finding.id}-${idx}`}
+                        className={`rounded-xl border p-4 ${
+                          finding.severity === "blocker"
+                            ? "border-rose-500/50 bg-rose-950/30"
+                            : finding.severity === "warning"
+                              ? "border-amber-500/40 bg-amber-950/20"
+                              : "border-borderSubtle bg-canvas"
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <span className="font-semibold uppercase text-white">
+                            [{finding.severity}] {finding.category} ({finding.checkType})
+                          </span>
+                          <span className="text-slate-400">
+                            Scene {finding.evidence[0]?.sceneId ?? "?"}
+                            {finding.evidence[0]?.beatId
+                              ? ` · Beat ${finding.evidence[0].beatId}`
+                              : ""}
+                          </span>
                         </div>
-                      )}
-                      {finding.acknowledgedAsIntentional && (
-                        <p className="mt-2 text-xs text-emerald-300">
-                          ✓ Acknowledged: {finding.intentionalNote ?? "Intentional"}
-                        </p>
-                      )}
-                    </div>
-                  ))}
+                        <p className="mt-1.5 text-slate-200">{finding.message}</p>
+                        {finding.evidence[0]?.quote && (
+                          <p className="mt-1 font-mono text-xs text-slate-400">
+                            “{finding.evidence[0].quote}”
+                          </p>
+                        )}
+                        {finding.severity === "warning" && !finding.acknowledgedAsIntentional && (
+                          <div className="mt-2">
+                            <label
+                              htmlFor={noteInputId}
+                              className="block text-xs text-amber-200"
+                            >
+                              Intentional Warning Note (optional acknowledgment)
+                            </label>
+                            <input
+                              id={noteInputId}
+                              value={warningNotes[finding.id] ?? ""}
+                              onChange={(e) =>
+                                setWarningNotes((prev) => ({
+                                  ...prev,
+                                  [finding.id]: e.target.value,
+                                }))
+                              }
+                              placeholder="Explain why this deviation is intentional..."
+                              className="mt-1 w-full rounded-lg border border-borderSubtle bg-surface px-3 py-1.5 text-xs text-white"
+                            />
+                          </div>
+                        )}
+                        {finding.acknowledgedAsIntentional && (
+                          <p className="mt-2 text-xs text-emerald-300">
+                            ✓ Acknowledged: {finding.intentionalNote ?? "Intentional"}
+                          </p>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </section>

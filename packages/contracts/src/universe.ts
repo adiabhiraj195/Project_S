@@ -50,7 +50,7 @@ export const relationshipTrustLevelSchema = z.enum([
 export type RelationshipTrustLevel = z.infer<typeof relationshipTrustLevelSchema>;
 
 export const contentBoundariesSchema = z.object({
-  ageRating: z.string().trim().min(1).max(64).default("PG-13"),
+  ageRating: z.string().trim().min(1).max(64).nullable().default(null),
   exclusions: z.array(nonEmptyStringSchema.max(200)).default([]),
   notes: z.string().trim().max(2000).optional(),
 });
@@ -62,8 +62,8 @@ export const universeCreationInputSchema = z.object({
   genre: nonEmptyStringSchema.max(100),
   subgenres: z.array(nonEmptyStringSchema.max(80)).max(10).default([]),
   tone: nonEmptyStringSchema.max(300),
-  targetAudience: nonEmptyStringSchema.max(200),
-  contentBoundaries: contentBoundariesSchema.default({ ageRating: "PG-13", exclusions: [] }),
+  targetAudience: z.string().trim().max(200).nullable().default(null),
+  contentBoundaries: contentBoundariesSchema.default({ ageRating: null, exclusions: [] }),
   inspiration: z.string().trim().max(3000).optional(),
   idempotencyKey: z.string().trim().min(1).max(128).optional(),
 });
@@ -76,8 +76,8 @@ export const createUniverseRequestSchema = z.object({
   genre: nonEmptyStringSchema.max(100),
   subgenres: z.array(nonEmptyStringSchema.max(80)).max(10).default([]),
   tone: nonEmptyStringSchema.max(300),
-  targetAudience: nonEmptyStringSchema.max(200),
-  contentBoundaries: contentBoundariesSchema.default({ ageRating: "PG-13", exclusions: [] }),
+  targetAudience: z.string().trim().max(200).nullable().default(null),
+  contentBoundaries: contentBoundariesSchema.default({ ageRating: null, exclusions: [] }),
 });
 export type CreateUniverseRequest = z.infer<typeof createUniverseRequestSchema>;
 
@@ -279,7 +279,7 @@ export const universeBibleSchema = z.object({
   subgenres: z.array(nonEmptyStringSchema.max(80)).default([]),
   tone: nonEmptyStringSchema.max(300),
   emotionalPalette: z.array(nonEmptyStringSchema.max(100)).default([]),
-  targetAudience: nonEmptyStringSchema.max(200),
+  targetAudience: z.string().trim().max(200).nullable().default(null),
   contentBoundaries: contentBoundariesSchema,
   worldOverview: nonEmptyStringSchema.max(8000),
   geographySummary: nonEmptyStringSchema.max(4000),

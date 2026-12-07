@@ -495,7 +495,7 @@ export const episodeGenerationRequestSchema = episodeGenerationRequestBaseSchema
     }
   })
   .transform((value) => {
-    const resolvedFormat = value.outputFormat ?? value.format ?? "audio_drama";
+    const resolvedFormat = value.outputFormat ?? value.format ?? "novel_prose";
     return {
       ...value,
       format: resolvedFormat,
@@ -564,7 +564,7 @@ export const createEpisodeRequestSchema = z
     }
   })
   .transform((value) => {
-    const resolvedFormat = value.outputFormat ?? value.format ?? "audio_drama";
+    const resolvedFormat = value.outputFormat ?? value.format ?? "novel_prose";
     return {
       ...value,
       format: resolvedFormat,

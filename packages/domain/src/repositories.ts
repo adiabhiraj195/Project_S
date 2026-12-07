@@ -1,6 +1,8 @@
 import type {
   ArcStatus,
   ArtifactSource,
+  ChangeImpactReport,
+  ChangePlanScope,
   CreationAnalyticsEventName,
   CreationArtifactStatus,
   CreationArtifactType,
@@ -13,7 +15,12 @@ import type {
   CreativeDecisionOrigin,
   CreativeDecisionStatus,
   CreativeDecisionUpdate,
+  ProposedChangeOperation,
   SessionCreativeState,
+  StoryChangePlanStatus,
+  StoryDependencyProvenance,
+  StoryDependencyStatus,
+  StoryDependencyType,
   AutoGenerationConfig,
   CharacterCurrentState,
   CharacterProfile,
@@ -619,6 +626,7 @@ export interface StoryArcRepository {
     id: string,
     data: Partial<EpisodeRoadmapItemEntity>,
   ): Promise<EpisodeRoadmapItemEntity>;
+  deleteRoadmapItem?(id: string): Promise<void>;
   replaceRoadmapItems(
     storyArcId: string,
     items: Array<
@@ -851,6 +859,47 @@ export interface CreationDecisionEntity {
   revision: number;
   artifactType: CreationArtifactType | null;
   artifactRevision: number | null;
+  sourceMessageId?: string | null;
+  confidence?: number | null;
+  relatedDecisionIds?: string[];
+  supersededByDecisionId?: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface StoryDependencyEntity {
+  id: string;
+  sessionId: string;
+  dependencyKey: string;
+  sourceType: string;
+  sourceId: string;
+  sourceField: string;
+  targetType: string;
+  targetId: string;
+  targetField: string;
+  dependencyType: StoryDependencyType;
+  description: string;
+  provenance: StoryDependencyProvenance;
+  confidence: number;
+  status: StoryDependencyStatus;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface StoryChangePlanEntity {
+  id: string;
+  sessionId: string;
+  title: string;
+  summary: string;
+  creativeRationale: string;
+  tradeoffs: string[];
+  scope: ChangePlanScope;
+  status: StoryChangePlanStatus;
+  impactReport: ChangeImpactReport;
+  operations: ProposedChangeOperation[];
+  sourceMessageId: string | null;
+  approvedMessageId: string | null;
+  executionSummary: string | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -1035,6 +1084,74 @@ export interface CreationDecisionRepository {
     sessionId: string,
     updates: CreativeDecisionUpdate[],
   ): Promise<CreationDecisionEntity[]>;
+  supersedeDecision?(
+    sessionId: string,
+    decisionId: string,
+    supersededByDecisionId: string | null,
+  ): Promise<CreationDecisionEntity | null>;
+}
+
+export interface StoryDependencyUpsertInput {
+  dependencyKey: string;
+  sourceType: string;
+  sourceId: string;
+  sourceField?: string;
+  targetType: string;
+  targetId: string;
+  targetField?: string;
+  dependencyType: StoryDependencyType;
+  description: string;
+  provenance?: StoryDependencyProvenance;
+  confidence?: number;
+  status?: StoryDependencyStatus;
+}
+
+export interface StoryDependencyRepository {
+  listBySession(
+    sessionId: string,
+    filters?: { status?: StoryDependencyStatus; provenance?: StoryDependencyProvenance },
+  ): Promise<StoryDependencyEntity[]>;
+  upsertMany(
+    sessionId: string,
+    dependencies: StoryDependencyUpsertInput[],
+  ): Promise<StoryDependencyEntity[]>;
+  markStaleForSource(
+    sessionId: string,
+    sourceType: string,
+    sourceId: string,
+    exceptKeys?: string[],
+  ): Promise<void>;
+}
+
+export interface StoryChangePlanRepository {
+  create(input: {
+    sessionId: string;
+    title: string;
+    summary: string;
+    creativeRationale: string;
+    tradeoffs?: string[];
+    scope: ChangePlanScope;
+    status?: StoryChangePlanStatus;
+    impactReport: ChangeImpactReport;
+    operations: ProposedChangeOperation[];
+    sourceMessageId?: string | null;
+  }): Promise<StoryChangePlanEntity>;
+  findById(planId: string): Promise<StoryChangePlanEntity | null>;
+  findPendingBySession(sessionId: string): Promise<StoryChangePlanEntity | null>;
+  listBySession(
+    sessionId: string,
+    filters?: { status?: StoryChangePlanStatus; limit?: number },
+  ): Promise<StoryChangePlanEntity[]>;
+  updateStatus(
+    planId: string,
+    data: Partial<{
+      status: StoryChangePlanStatus;
+      approvedMessageId: string | null;
+      executionSummary: string | null;
+      operations: ProposedChangeOperation[];
+    }>,
+  ): Promise<StoryChangePlanEntity>;
+  markPendingSuperseded(sessionId: string, exceptPlanId?: string): Promise<void>;
 }
 
 export interface UniverseCreationAuthorizationRepository {
@@ -1090,6 +1207,8 @@ export interface RepositoryRegistry {
   creationAnalytics: CreationAnalyticsRepository;
   creationDecisions?: CreationDecisionRepository;
   universeAuthorizations?: UniverseCreationAuthorizationRepository;
+  storyDependencies?: StoryDependencyRepository;
+  storyChangePlans?: StoryChangePlanRepository;
 }
 
 export interface UnitOfWork {

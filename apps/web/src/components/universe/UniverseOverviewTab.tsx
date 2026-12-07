@@ -57,7 +57,7 @@ export function UniverseOverviewTab({
         name: name.trim(),
         genre: genre.trim(),
         tone: tone.trim(),
-        targetAudience: targetAudience.trim(),
+        targetAudience: targetAudience.trim() || null,
         description: description.trim(),
         premise: premise.trim(),
         worldOverview: worldOverview.trim(),

@@ -56,7 +56,7 @@ export function asStringArray(value: Prisma.JsonValue | null | undefined): strin
 
 export function parseContentBoundaries(value: Prisma.JsonValue): ContentBoundaries {
   const parsed = contentBoundariesSchema.safeParse(value);
-  return parsed.success ? parsed.data : { ageRating: "PG-13", exclusions: [] };
+  return parsed.success ? parsed.data : { ageRating: null, exclusions: [] };
 }
 
 export function parseCharacterProfile(value: Prisma.JsonValue): CharacterProfile {
@@ -113,8 +113,8 @@ export function parseAutoGenConfig(value: Prisma.JsonValue): AutoGenerationConfi
     : {
         enabled: false,
         approvalPolicy: "review_required",
-        defaultFormat: "audio_drama",
-        defaultDurationMinutes: 7,
+        defaultFormat: null,
+        defaultDurationMinutes: null,
         maxPendingDrafts: 1,
       };
 }

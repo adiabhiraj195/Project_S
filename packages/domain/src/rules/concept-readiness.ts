@@ -76,7 +76,7 @@ export function evaluateConceptReadiness(params: {
   if (!isMeaningfulText(concept.logline, 12) && !isMeaningfulText(concept.episode1Hook, 12)) {
     blockingIssues.push({
       topic: "narrative_hook",
-      reason: "The concept lacks a clear narrative hook to draw listeners into Episode 1.",
+      reason: "The concept lacks a clear narrative hook to draw audiences into the opening scene or chapter.",
       questionOrRecommendation:
         "What immediate anomaly, incident, or dilemma kicks off the opening episode?",
     });
@@ -116,7 +116,7 @@ export function evaluateConceptReadiness(params: {
       topic: "genre",
       reason: "Genre direction is unspecified.",
       questionOrRecommendation:
-        "Which genre best fits the tension you want (for example: psychological mystery, sci-fi noir, or dark fantasy)?",
+        "Which genre best fits the tension you want (for example: psychological mystery, investigative sci-fi, or dark fantasy)?",
     });
   }
   if (!isMeaningfulText(concept.tone, 3)) {
@@ -283,9 +283,9 @@ export function mergeConceptReadinessEvaluations(
   const mergedBlockers = [...deterministic.blockingIssues];
   for (const issue of llmEvaluation.blockingIssues ?? []) {
     const topicLower = issue.topic.toLowerCase();
-    // Do NOT allow LLM evaluator to block on missing character names or exact world rules
+    // Do NOT allow LLM evaluator to block on missing character names, world rules, or undecided production decisions
     if (
-      /character name|protagonist name|naming|exact location|world rule|magic system|lore detail/i.test(
+      /character name|protagonist name|naming|exact location|world rule|magic system|lore detail|target format|output format|episode duration|episode count|age rating|target audience|medium/i.test(
         `${issue.topic} ${issue.reason}`,
       )
     ) {

@@ -20,6 +20,7 @@ import {
   type CreativeDecisionOrigin,
   type CreativeDecisionStatus,
   type CreativeDecisionUpdate,
+  type CreatorPreference,
   type GenerationRunStatus,
   type RelationshipOverviewArtifact,
   type StoryConceptArtifact,
@@ -390,6 +391,7 @@ const PATCHABLE_TOP_LEVEL_FIELDS: Record<CreationArtifactType, ReadonlySet<strin
     "themes",
     "targetFormat",
     "targetDurationMinutes",
+    "targetEpisodeCount",
     "notes",
   ]),
   universe_creation_brief: new Set([
@@ -777,7 +779,7 @@ export interface CreativeBriefUpdate {
   subgenres?: string[];
   tone?: string;
   narrativeHook?: string;
-  targetAudience?: string;
+  targetAudience?: string | null;
   contentBoundaries?: CreativeBrief["contentBoundaries"];
   settingSummary?: string;
   protagonistConcept?: string;
@@ -787,8 +789,8 @@ export interface CreativeBriefUpdate {
   stakes?: string;
   themes?: string[];
   requestedFormat?: CreativeBrief["requestedFormat"];
-  requestedDurationMinutes?: number;
-  targetEpisodeCount?: number;
+  requestedDurationMinutes?: number | null;
+  targetEpisodeCount?: number | null;
   addUserConstraints?: string[];
   addAiProposals?: string[];
   addAcceptedDecisions?: CreativeBrief["acceptedDecisions"];
@@ -868,7 +870,21 @@ export function mergeCreativeBrief(
     targetAudience: pickField("targetAudience", existing.targetAudience, update.targetAudience),
     contentBoundaries:
       update.contentBoundaries !== undefined
-        ? update.contentBoundaries
+        ? {
+            ageRating: pickField(
+              "ageRating",
+              existing.contentBoundaries.ageRating,
+              update.contentBoundaries.ageRating,
+            ),
+            exclusions:
+              update.contentBoundaries.exclusions.length > 0
+                ? dedupeStrings([
+                    ...existing.contentBoundaries.exclusions,
+                    ...update.contentBoundaries.exclusions,
+                  ])
+                : existing.contentBoundaries.exclusions,
+            notes: update.contentBoundaries.notes ?? existing.contentBoundaries.notes,
+          }
         : existing.contentBoundaries,
     settingSummary: pickField("settingSummary", existing.settingSummary, update.settingSummary),
     protagonistConcept: pickField(
@@ -951,6 +967,21 @@ const CONCEPT_FIELD_TO_DECISION_TOPIC: ReadonlyArray<{
     topic: "target_audience",
     relatedSections: ["targetAudience", "contentBoundaries"],
   },
+  {
+    field: "targetFormat",
+    topic: "target_format",
+    relatedSections: ["targetFormat"],
+  },
+  {
+    field: "targetDurationMinutes",
+    topic: "target_duration",
+    relatedSections: ["targetDurationMinutes"],
+  },
+  {
+    field: "targetEpisodeCount",
+    topic: "target_episode_count",
+    relatedSections: ["targetEpisodeCount"],
+  },
 ];
 
 export function buildDecisionUpdatesFromConcept(params: {
@@ -968,13 +999,35 @@ export function buildDecisionUpdatesFromConcept(params: {
   for (const mapping of CONCEPT_FIELD_TO_DECISION_TOPIC) {
     if (changedSet && !changedSet.has(mapping.field)) continue;
     const raw = concept[mapping.field];
-    if (typeof raw !== "string" || !raw.trim()) continue;
+    const normalizedVal =
+      typeof raw === "string"
+        ? raw.trim()
+        : typeof raw === "number" && Number.isFinite(raw)
+          ? String(raw)
+          : "";
+    if (!normalizedVal) continue;
     updates.push({
       topic: mapping.topic,
-      value: raw.trim().slice(0, 1950),
+      value: normalizedVal.slice(0, 1950),
       status,
       origin,
       relatedSections: mapping.relatedSections,
+      artifactType: "story_concept",
+      artifactRevision,
+      ...(rationale ? { rationale: rationale.trim().slice(0, 990) } : {}),
+    });
+  }
+  const ageRating = concept.contentBoundaries.ageRating?.trim() ?? "";
+  if (
+    ageRating &&
+    (!changedSet || changedSet.has("contentBoundaries") || changedSet.has("ageRating"))
+  ) {
+    updates.push({
+      topic: "age_rating",
+      value: ageRating.slice(0, 1950),
+      status,
+      origin,
+      relatedSections: ["contentBoundaries"],
       artifactType: "story_concept",
       artifactRevision,
       ...(rationale ? { rationale: rationale.trim().slice(0, 990) } : {}),
@@ -994,8 +1047,9 @@ export function findPatchDecisionViolations(params: {
   const targetLower = (targetSection ?? "").toLowerCase();
   const violations: string[] = [];
 
-  const rejected = decisions.filter((d) => d.status === "user_rejected");
-  const protectedDecisions = decisions.filter(
+  const activeDecisions = decisions.filter((d) => d.status !== "superseded");
+  const rejected = activeDecisions.filter((d) => d.status === "user_rejected");
+  const protectedDecisions = activeDecisions.filter(
     (d) => d.status === "user_approved" || d.status === "user_established",
   );
 
@@ -1031,14 +1085,22 @@ export function findPatchDecisionViolations(params: {
           fieldKeywords.some((kw) => feedbackLower.includes(kw) || targetLower.includes(kw)) ||
           feedbackLower.includes(protectedMatch.value.toLowerCase().slice(0, 24));
         // Note: if the user requested a change to protagonist/premise/setting, dependent fields may legitimately shift,
-        // so only flag if an explicit 'user_approved' decision on an unrelated axis (e.g. genre/tone/title/audience) is mutated silently.
+        // so only flag if an explicit 'user_approved' or 'user_established' production/axis decision is mutated silently.
         const isIndependentAxis =
           matchingMapping.topic === "genre" ||
           matchingMapping.topic === "tone" ||
           matchingMapping.topic === "working_title" ||
-          matchingMapping.topic === "target_audience";
+          matchingMapping.topic === "target_audience" ||
+          matchingMapping.topic === "target_format" ||
+          matchingMapping.topic === "target_duration" ||
+          matchingMapping.topic === "target_episode_count";
+        const isProductionAxis =
+          matchingMapping.topic === "target_format" ||
+          matchingMapping.topic === "target_duration" ||
+          matchingMapping.topic === "target_episode_count";
         if (
-          protectedMatch.status === "user_approved" &&
+          (protectedMatch.status === "user_approved" ||
+            (isProductionAxis && protectedMatch.status === "user_established")) &&
           isIndependentAxis &&
           !userTargetedField &&
           serializedVal !== protectedMatch.value.toLowerCase().trim()
@@ -1047,6 +1109,20 @@ export function findPatchDecisionViolations(params: {
             `Patch for '${patch.path}' alters approved decision '${protectedMatch.topic}' without user request.`,
           );
         }
+      }
+    }
+    if (patchTopField === "contentBoundaries") {
+      const protectedRating = protectedDecisions.find((d) => d.topic.toLowerCase() === "age_rating");
+      if (
+        protectedRating &&
+        !feedbackLower.includes("rating") &&
+        !feedbackLower.includes("age") &&
+        !targetLower.includes("rating") &&
+        !serializedVal.includes(protectedRating.value.toLowerCase().trim())
+      ) {
+        violations.push(
+          `Patch for '${patch.path}' alters approved decision 'age_rating' without user request.`,
+        );
       }
     }
   }
@@ -1175,4 +1251,137 @@ export function inferCreationStageStatusMessage(params: {
     case "story_director":
       return "Your Universe, Story Arc, and Episode 1 are live. Continue directing what happens next.";
   }
+}
+
+export interface ReconciledDecisionResult {
+  supersededDecisionIds: string[];
+  updatesToApply: CreativeDecisionUpdate[];
+}
+
+const UUID_VALUE_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function isValidUuidValue(value: unknown): value is string {
+  return typeof value === "string" && UUID_VALUE_REGEX.test(value.trim());
+}
+
+export function reconcileCreativeDecisions(params: {
+  existingDecisions: Array<CreationDecisionEntity | CreativeDecision>;
+  incomingUpdates: CreativeDecisionUpdate[];
+  sourceMessageId?: string;
+}): ReconciledDecisionResult {
+  const { existingDecisions, incomingUpdates, sourceMessageId } = params;
+  const activeByTopic = new Map<string, CreationDecisionEntity | CreativeDecision>();
+  for (const decision of existingDecisions) {
+    if (decision.status === "superseded" || decision.status === "user_rejected") {
+      continue;
+    }
+    const topicKey = decision.topic.trim().toLowerCase();
+    activeByTopic.set(topicKey, decision);
+  }
+
+  const supersededDecisionIds: string[] = [];
+  const updatesToApply: CreativeDecisionUpdate[] = [];
+  const normalizedCallerSourceMessageId =
+    typeof sourceMessageId === "string" && sourceMessageId.trim().length > 0
+      ? sourceMessageId.trim()
+      : undefined;
+
+  for (const update of incomingUpdates) {
+    const topicKey = update.topic.trim().toLowerCase();
+    const prior = activeByTopic.get(topicKey);
+    const isAuthoritativeChange =
+      update.origin === "user" ||
+      update.status === "user_approved" ||
+      update.status === "user_established";
+
+    if (
+      prior &&
+      isAuthoritativeChange &&
+      prior.value.trim().toLowerCase() !== update.value.trim().toLowerCase()
+    ) {
+      supersededDecisionIds.push(prior.id);
+    }
+
+    const safeSourceMessageId = isValidUuidValue(update.sourceMessageId)
+      ? update.sourceMessageId.trim()
+      : normalizedCallerSourceMessageId;
+    const safeSupersededById = isValidUuidValue(update.supersededByDecisionId)
+      ? update.supersededByDecisionId.trim()
+      : undefined;
+
+    const { sourceMessageId: _dropSourceMsg, supersededByDecisionId: _dropSuperseded, ...rest } =
+      update;
+    updatesToApply.push({
+      ...rest,
+      ...(safeSourceMessageId ? { sourceMessageId: safeSourceMessageId } : {}),
+      ...(safeSupersededById ? { supersededByDecisionId: safeSupersededById } : {}),
+    });
+  }
+
+  return {
+    supersededDecisionIds: Array.from(new Set(supersededDecisionIds)),
+    updatesToApply,
+  };
+}
+
+export function extractCreatorPreferencesFromMessage(params: {
+  messageText: string;
+  existingPreferences?: CreatorPreference[];
+  nowIso: string;
+}): CreatorPreference[] {
+  const { messageText, existingPreferences = [], nowIso } = params;
+  const byKey = new Map<string, CreatorPreference>(
+    existingPreferences.map((pref) => [pref.preferenceKey, pref]),
+  );
+  const text = messageText.trim();
+  const lower = text.toLowerCase();
+
+  const rules: Array<{
+    key: string;
+    category: CreatorPreference["category"];
+    pattern: RegExp;
+    buildLabel: (match: RegExpMatchArray) => string;
+  }> = [
+    {
+      key: "pacing_style",
+      category: "pacing",
+      pattern: /\b(slow[\s-]?burn|fast[\s-]?paced|tight pacing|concise episodes?|short episodes?|under \d+ minutes?)\b/i,
+      buildLabel: (m) => `Prefers ${m[0].toLowerCase()}`,
+    },
+    {
+      key: "tone_preference",
+      category: "tone",
+      pattern: /\b(noir|dark and gritty|hopeful|character[\s-]?driven|psychological|grounded realism|bleak|bittersweet|satirical)\b/i,
+      buildLabel: (m) => `Favors ${m[0].toLowerCase()} tone`,
+    },
+    {
+      key: "content_guardrail",
+      category: "content_boundary",
+      pattern: /\b(no graphic gore|no excessive violence|avoid cliches?|keep it pg-13|family[\s-]?friendly|no gratuitous)\b/i,
+      buildLabel: (m) => `Content boundary: ${m[0].toLowerCase()}`,
+    },
+    {
+      key: "collaboration_preference",
+      category: "collaboration_style",
+      pattern: /\b(stop asking too many questions|just suggest|challenge me|always run changes by me|explain your reasoning|give me alternatives?)\b/i,
+      buildLabel: (m) => `Collaboration style: ${m[0].toLowerCase()}`,
+    },
+  ];
+
+  for (const rule of rules) {
+    const match = text.match(rule.pattern);
+    if (match) {
+      byKey.set(rule.key, {
+        preferenceKey: rule.key,
+        category: rule.category,
+        preference: rule.buildLabel(match),
+        evidence: text.slice(0, 200),
+        confidence: lower.includes("always") || lower.includes("never") || lower.includes("no ") ? 0.92 : 0.78,
+        updatedAt: nowIso,
+      });
+    }
+  }
+
+  return Array.from(byKey.values()).slice(-16);
 }

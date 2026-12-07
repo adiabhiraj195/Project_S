@@ -63,17 +63,28 @@ export function StoryCreationStudio({ sessionId }: { sessionId: string }) {
   const [mobileArtifactOpen, setMobileArtifactOpen] = useState(false);
 
   const mobileDialogRef = useRef<HTMLDialogElement | null>(null);
+  const lastActiveArtifactIdRef = useRef<string | null>(null);
 
   const refreshDetail = useCallback(async () => {
     try {
       const next = await apiClient.getCreationSession(sessionId);
       setDetail(next);
+      const latestActiveId = next.activeArtifact?.id ?? null;
+      const activeStageShifted = Boolean(
+        latestActiveId && latestActiveId !== lastActiveArtifactIdRef.current,
+      );
+      if (latestActiveId) {
+        lastActiveArtifactIdRef.current = latestActiveId;
+      }
       setSelectedArtifactId((prev) => {
-        if (next.activeArtifact?.id && (!prev || next.activeArtifact.id !== prev)) {
-          // Prefer latest active artifact when stage shifts
-          return next.activeArtifact.id;
+        if (activeStageShifted && latestActiveId) {
+          // Prefer latest active artifact only when active stage artifact shifts
+          return latestActiveId;
         }
-        return prev ?? next.activeArtifact?.id ?? next.artifacts[0]?.id ?? null;
+        if (prev && next.artifacts.some((a) => a.id === prev)) {
+          return prev;
+        }
+        return latestActiveId ?? next.artifacts[0]?.id ?? null;
       });
       setAwaitingAssistant((prev) => {
         const latestMsg = next.recentMessages[next.recentMessages.length - 1];
@@ -292,6 +303,34 @@ export function StoryCreationStudio({ sessionId }: { sessionId: string }) {
     }
   };
 
+  const handleApproveChangePlan = async (planId: string) => {
+    setBusyAction(true);
+    setError(null);
+    setAwaitingAssistant(true);
+    try {
+      await apiClient.approveChangePlan(sessionId, planId, {});
+      await refreshDetail();
+    } catch (err) {
+      setAwaitingAssistant(false);
+      setError(err instanceof ApiClientError ? err.message : "Failed to approve change plan.");
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const handleRejectChangePlan = async (planId: string) => {
+    setBusyAction(true);
+    setError(null);
+    try {
+      await apiClient.rejectChangePlan(sessionId, planId, {});
+      await refreshDetail();
+    } catch (err) {
+      setError(err instanceof ApiClientError ? err.message : "Failed to reject change plan.");
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
   if (loading || !detail) {
     return (
       <div className="space-y-4">
@@ -419,6 +458,72 @@ export function StoryCreationStudio({ sessionId }: { sessionId: string }) {
         </div>
       )}
 
+      {detail.pendingChangePlan && detail.pendingChangePlan.status === "proposed" && (
+        <section
+          aria-label="Pending structural change plan"
+          className="rounded-2xl border border-amber-500/45 bg-amber-950/35 px-4 py-3 text-xs text-amber-100"
+        >
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="min-w-0 flex-1 space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="rounded bg-amber-500/20 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-amber-200">
+                  Proposed Change Plan ({detail.pendingChangePlan.scope.replace(/_/g, " ")})
+                </span>
+                <h2 className="text-sm font-semibold text-white">
+                  {detail.pendingChangePlan.title}
+                </h2>
+              </div>
+              <p className="text-amber-100/90">{detail.pendingChangePlan.summary}</p>
+              <p className="text-[11px] text-amber-200/80">
+                Why: {detail.pendingChangePlan.creativeRationale}
+              </p>
+              {detail.pendingChangePlan.impactReport.impacts.length > 0 && (
+                <ul className="mt-1 list-disc space-y-0.5 pl-4 text-[11px] text-amber-100/85">
+                  {detail.pendingChangePlan.impactReport.impacts.slice(0, 5).map((imp, idx) => (
+                    <li key={`${imp.targetArtifactType}-${idx}`}>
+                      <strong>{imp.targetTitle}</strong> [{imp.classification.replace(/_/g, " ")}]:{" "}
+                      {imp.reason}
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {detail.pendingChangePlan.impactReport.approvedEpisodeWarnings.length > 0 && (
+                <p className="text-[11px] font-medium text-rose-200">
+                  Protected Episode Note:{" "}
+                  {detail.pendingChangePlan.impactReport.approvedEpisodeWarnings.join(" · ")}
+                </p>
+              )}
+            </div>
+            <div className="flex shrink-0 flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={busyAction}
+                onClick={() => {
+                  if (detail.pendingChangePlan) {
+                    void handleApproveChangePlan(detail.pendingChangePlan.id);
+                  }
+                }}
+                className="rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-slate-950 transition hover:brightness-110 disabled:opacity-60"
+              >
+                Approve &amp; Apply Plan
+              </button>
+              <button
+                type="button"
+                disabled={busyAction}
+                onClick={() => {
+                  if (detail.pendingChangePlan) {
+                    void handleRejectChangePlan(detail.pendingChangePlan.id);
+                  }
+                }}
+                className="rounded-lg border border-borderSubtle bg-surfaceElevated px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:border-borderStrong hover:text-white disabled:opacity-60"
+              >
+                Keep Canon &amp; Cancel
+              </button>
+            </div>
+          </div>
+        </section>
+      )}
+
       {/* Split Workspace */}
       <div className="grid min-h-[70dvh] grid-cols-1 gap-4 lg:h-[calc(100dvh-10rem)] lg:grid-cols-[minmax(0,1.05fr)_minmax(0,0.95fr)]">
         {/* Conversation Column */}
@@ -426,12 +531,14 @@ export function StoryCreationStudio({ sessionId }: { sessionId: string }) {
           aria-label="Creative Director Chat"
           className="flex min-h-0 min-w-0 flex-col overflow-hidden rounded-2xl border border-borderSubtle bg-surface"
         >
+          <h2 className="visually-hidden">Creative Director Conversation</h2>
           <ChatTimeline
             messages={recentMessages}
             stage={session.stage}
             progress={progress}
             awaitingAssistant={awaitingAssistant}
             onSelectStarter={handleSendMessage}
+            onSelectAlternative={handleSendMessage}
             onRetry={() => handleSendMessage("retry")}
           />
           <ComposerBar
@@ -461,6 +568,7 @@ export function StoryCreationStudio({ sessionId }: { sessionId: string }) {
             creativeDecisions={creativeDecisions}
             readinessEvaluation={readinessEvaluation}
             latestConceptRevision={latestConceptRevision}
+            defaultEpisodeFormat={session.briefSummary.requestedFormat}
             busy={busyAction}
             onSelectArtifact={(art) => setSelectedArtifactId(art.id)}
             onSaveEdit={handleSaveEdit}
@@ -504,6 +612,7 @@ export function StoryCreationStudio({ sessionId }: { sessionId: string }) {
                 creativeDecisions={creativeDecisions}
                 readinessEvaluation={readinessEvaluation}
                 latestConceptRevision={latestConceptRevision}
+                defaultEpisodeFormat={session.briefSummary.requestedFormat}
                 busy={busyAction}
                 onSelectArtifact={(art) => setSelectedArtifactId(art.id)}
                 onSaveEdit={handleSaveEdit}
