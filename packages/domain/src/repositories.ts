@@ -1,5 +1,26 @@
 import type {
   ArcStatus,
+  ArtifactSource,
+  ChangeImpactReport,
+  ChangePlanScope,
+  CreationAnalyticsEventName,
+  CreationArtifactStatus,
+  CreationArtifactType,
+  CreationMessageRole,
+  CreationMessageType,
+  CreationSessionMode,
+  CreationSessionStatus,
+  CreationStage,
+  CreativeBrief,
+  CreativeDecisionOrigin,
+  CreativeDecisionStatus,
+  CreativeDecisionUpdate,
+  ProposedChangeOperation,
+  SessionCreativeState,
+  StoryChangePlanStatus,
+  StoryDependencyProvenance,
+  StoryDependencyStatus,
+  StoryDependencyType,
   AutoGenerationConfig,
   CharacterCurrentState,
   CharacterProfile,
@@ -26,8 +47,11 @@ import type {
   RelationshipScope,
   RoadmapItemStatus,
   StoryArcPlan,
+  StoryPreservationReport,
   StructuredEpisode,
   UniverseStatus,
+  VersionGenerationStatus,
+  VersionReviewStatus,
   WorkflowType,
   WorldRuleConstraintType,
   WorldRuleSeverity,
@@ -257,6 +281,7 @@ export interface EpisodeEntity {
   durationMinutes: number;
   narrationWordsPerMinute: number;
   format: OutputFormat;
+  outputFormat?: OutputFormat;
   status: EpisodeStatus;
   currentDraftVersion: number;
   publishedVersionId: string | null;
@@ -268,16 +293,26 @@ export interface EpisodeVersionEntity {
   id: string;
   episodeId: string;
   version: number;
+  outputFormat?: OutputFormat;
+  sourceVersionId?: string | null;
+  sourceFormat?: OutputFormat | null;
   structuredContent: StructuredEpisode;
   renderedContent: string;
   wordCount: number;
   narrationWordCount: number;
   generationRunId: string | null;
+  generationStatus?: VersionGenerationStatus;
+  reviewStatus?: VersionReviewStatus;
   qualityEvaluation: QualityEvaluation | null;
   continuityReport: ContinuityReport | null;
+  storyPreservationReport?: StoryPreservationReport | null;
   isPublished: boolean;
   createdBy: string;
+  approvedBy?: string | null;
+  approvedAt?: Date | null;
+  reviewComment?: string | null;
   changeSummary: string | null;
+  generationMetadata?: Record<string, unknown>;
   createdAt: Date;
 }
 
@@ -591,6 +626,7 @@ export interface StoryArcRepository {
     id: string,
     data: Partial<EpisodeRoadmapItemEntity>,
   ): Promise<EpisodeRoadmapItemEntity>;
+  deleteRoadmapItem?(id: string): Promise<void>;
   replaceRoadmapItems(
     storyArcId: string,
     items: Array<
@@ -619,8 +655,17 @@ export interface EpisodeRepository {
   createVersion(
     input: Omit<EpisodeVersionEntity, "id" | "createdAt"> & { id?: string },
   ): Promise<EpisodeVersionEntity>;
+  updateVersion?(
+    versionId: string,
+    data: Partial<Omit<EpisodeVersionEntity, "id" | "episodeId" | "version" | "createdAt">>,
+  ): Promise<EpisodeVersionEntity>;
   findVersionById(versionId: string): Promise<EpisodeVersionEntity | null>;
   findVersionByNumber(episodeId: string, version: number): Promise<EpisodeVersionEntity | null>;
+  findActiveConversionVersion?(
+    episodeId: string,
+    targetFormat: OutputFormat,
+  ): Promise<EpisodeVersionEntity | null>;
+  allocateNextVersionNumber?(episodeId: string): Promise<number>;
   listVersions(episodeId: string): Promise<EpisodeVersionEntity[]>;
   markVersionPublished(
     versionId: string,
@@ -739,6 +784,10 @@ export interface GenerationRunRepository {
   findById(id: string): Promise<GenerationRunEntity | null>;
   findByIdempotencyKey(idempotencyKey: string): Promise<GenerationRunEntity | null>;
   findActiveForRoadmapItem(roadmapItemId: string): Promise<GenerationRunEntity | null>;
+  findActiveConversionForEpisode?(
+    episodeId: string,
+    targetFormat: OutputFormat,
+  ): Promise<GenerationRunEntity | null>;
   listByUser(
     userId: string,
     pagination: PaginationParams & { status?: GenerationRunStatus; universeId?: string },
@@ -778,6 +827,365 @@ export interface OutboxRepository {
   ): Promise<OutboxEventEntity>;
 }
 
+export interface CreationSessionEntity {
+  id: string;
+  userId: string;
+  universeId: string | null;
+  storyArcId: string | null;
+  episodeId: string | null;
+  mode: CreationSessionMode;
+  status: CreationSessionStatus;
+  stage: CreationStage;
+  title: string;
+  briefSummary: CreativeBrief;
+  creativeState?: SessionCreativeState;
+  activeArtifactId: string | null;
+  activeGenerationRunId: string | null;
+  version: number;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface CreationDecisionEntity {
+  id: string;
+  sessionId: string;
+  decisionKey: string;
+  topic: string;
+  value: string;
+  status: CreativeDecisionStatus;
+  origin: CreativeDecisionOrigin;
+  rationale: string | null;
+  relatedSections: string[];
+  revision: number;
+  artifactType: CreationArtifactType | null;
+  artifactRevision: number | null;
+  sourceMessageId?: string | null;
+  confidence?: number | null;
+  relatedDecisionIds?: string[];
+  supersededByDecisionId?: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface StoryDependencyEntity {
+  id: string;
+  sessionId: string;
+  dependencyKey: string;
+  sourceType: string;
+  sourceId: string;
+  sourceField: string;
+  targetType: string;
+  targetId: string;
+  targetField: string;
+  dependencyType: StoryDependencyType;
+  description: string;
+  provenance: StoryDependencyProvenance;
+  confidence: number;
+  status: StoryDependencyStatus;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface StoryChangePlanEntity {
+  id: string;
+  sessionId: string;
+  title: string;
+  summary: string;
+  creativeRationale: string;
+  tradeoffs: string[];
+  scope: ChangePlanScope;
+  status: StoryChangePlanStatus;
+  impactReport: ChangeImpactReport;
+  operations: ProposedChangeOperation[];
+  sourceMessageId: string | null;
+  approvedMessageId: string | null;
+  executionSummary: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface UniverseCreationAuthorizationEntity {
+  id: string;
+  sessionId: string;
+  userId: string;
+  conceptArtifactId: string;
+  conceptRevision: number;
+  briefArtifactId: string;
+  briefRevision: number;
+  authorizationMethod: "button" | "natural_language";
+  authorizationText: string | null;
+  idempotencyKey: string;
+  universeId: string | null;
+  generationRunId: string | null;
+  jobId: string | null;
+  authorizedAt: Date;
+}
+
+export interface CreationMessageEntity {
+  id: string;
+  sessionId: string;
+  role: CreationMessageRole;
+  messageType: CreationMessageType;
+  content: string;
+  structuredPayload: Record<string, unknown> | null;
+  clientMessageId: string | null;
+  createdAt: Date;
+}
+
+export interface CreationArtifactEntity {
+  id: string;
+  sessionId: string;
+  artifactType: CreationArtifactType;
+  status: CreationArtifactStatus;
+  revision: number;
+  source: ArtifactSource;
+  title: string;
+  content: Record<string, unknown>;
+  changeSummary: string | null;
+  linkedEntityType: string | null;
+  linkedEntityId: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface CreationAnalyticsEventEntity {
+  id: string;
+  sessionId: string;
+  userId: string;
+  eventName: CreationAnalyticsEventName;
+  stage: CreationStage;
+  artifactType: CreationArtifactType | null;
+  metadata: Record<string, unknown> | null;
+  createdAt: Date;
+}
+
+export interface CreationSessionRepository {
+  create(input: {
+    userId: string;
+    universeId?: string | null;
+    storyArcId?: string | null;
+    episodeId?: string | null;
+    mode?: CreationSessionMode;
+    status?: CreationSessionStatus;
+    stage?: CreationStage;
+    title: string;
+    briefSummary: CreativeBrief;
+    creativeState?: SessionCreativeState;
+    activeArtifactId?: string | null;
+    activeGenerationRunId?: string | null;
+  }): Promise<CreationSessionEntity>;
+  findById(sessionId: string): Promise<CreationSessionEntity | null>;
+  listByUser(
+    userId: string,
+    filters?: {
+      status?: CreationSessionStatus;
+      mode?: CreationSessionMode;
+      universeId?: string;
+      limit?: number;
+    },
+  ): Promise<CreationSessionEntity[]>;
+  listByGenerationRunId(runId: string): Promise<CreationSessionEntity[]>;
+  update(
+    sessionId: string,
+    data: Partial<{
+      universeId: string | null;
+      storyArcId: string | null;
+      episodeId: string | null;
+      mode: CreationSessionMode;
+      status: CreationSessionStatus;
+      stage: CreationStage;
+      title: string;
+      briefSummary: CreativeBrief;
+      creativeState: SessionCreativeState;
+      activeArtifactId: string | null;
+      activeGenerationRunId: string | null;
+    }>,
+    expectedVersion?: number,
+  ): Promise<CreationSessionEntity>;
+}
+
+export interface CreationMessageRepository {
+  create(input: {
+    sessionId: string;
+    role: CreationMessageRole;
+    messageType: CreationMessageType;
+    content: string;
+    structuredPayload?: Record<string, unknown> | null;
+    clientMessageId?: string | null;
+  }): Promise<{ message: CreationMessageEntity; created: boolean }>;
+  findById(messageId: string): Promise<CreationMessageEntity | null>;
+  findByClientMessageId(
+    sessionId: string,
+    clientMessageId: string,
+  ): Promise<CreationMessageEntity | null>;
+  listBySession(
+    sessionId: string,
+    options?: {
+      limit?: number;
+      afterCreatedAt?: Date;
+      order?: "asc" | "desc";
+    },
+  ): Promise<CreationMessageEntity[]>;
+}
+
+export interface CreationArtifactRepository {
+  createRevision(input: {
+    sessionId: string;
+    artifactType: CreationArtifactType;
+    status: CreationArtifactStatus;
+    source: ArtifactSource;
+    title: string;
+    content: Record<string, unknown>;
+    changeSummary?: string | null;
+    linkedEntityType?: string | null;
+    linkedEntityId?: string | null;
+  }): Promise<CreationArtifactEntity>;
+  findById(artifactId: string): Promise<CreationArtifactEntity | null>;
+  findLatestByType(
+    sessionId: string,
+    artifactType: CreationArtifactType,
+  ): Promise<CreationArtifactEntity | null>;
+  listBySession(sessionId: string): Promise<CreationArtifactEntity[]>;
+  listLatestBySession(sessionId: string): Promise<CreationArtifactEntity[]>;
+  updateStatus(
+    artifactId: string,
+    status: CreationArtifactStatus,
+    changeSummary?: string | null,
+  ): Promise<CreationArtifactEntity>;
+  markPreviousSuperseded(
+    sessionId: string,
+    artifactType: CreationArtifactType,
+    exceptArtifactId: string,
+  ): Promise<void>;
+}
+
+export interface CreationAnalyticsRepository {
+  record(input: {
+    sessionId: string;
+    userId: string;
+    eventName: CreationAnalyticsEventName;
+    stage: CreationStage;
+    artifactType?: CreationArtifactType | null;
+    metadata?: Record<string, unknown> | null;
+  }): Promise<CreationAnalyticsEventEntity>;
+  listBySession(sessionId: string): Promise<CreationAnalyticsEventEntity[]>;
+}
+
+export interface CreationDecisionRepository {
+  listBySession(
+    sessionId: string,
+    filters?: { status?: CreativeDecisionStatus },
+  ): Promise<CreationDecisionEntity[]>;
+  upsertDecision(
+    sessionId: string,
+    update: CreativeDecisionUpdate,
+  ): Promise<CreationDecisionEntity>;
+  upsertMany(
+    sessionId: string,
+    updates: CreativeDecisionUpdate[],
+  ): Promise<CreationDecisionEntity[]>;
+  supersedeDecision?(
+    sessionId: string,
+    decisionId: string,
+    supersededByDecisionId: string | null,
+  ): Promise<CreationDecisionEntity | null>;
+}
+
+export interface StoryDependencyUpsertInput {
+  dependencyKey: string;
+  sourceType: string;
+  sourceId: string;
+  sourceField?: string;
+  targetType: string;
+  targetId: string;
+  targetField?: string;
+  dependencyType: StoryDependencyType;
+  description: string;
+  provenance?: StoryDependencyProvenance;
+  confidence?: number;
+  status?: StoryDependencyStatus;
+}
+
+export interface StoryDependencyRepository {
+  listBySession(
+    sessionId: string,
+    filters?: { status?: StoryDependencyStatus; provenance?: StoryDependencyProvenance },
+  ): Promise<StoryDependencyEntity[]>;
+  upsertMany(
+    sessionId: string,
+    dependencies: StoryDependencyUpsertInput[],
+  ): Promise<StoryDependencyEntity[]>;
+  markStaleForSource(
+    sessionId: string,
+    sourceType: string,
+    sourceId: string,
+    exceptKeys?: string[],
+  ): Promise<void>;
+}
+
+export interface StoryChangePlanRepository {
+  create(input: {
+    sessionId: string;
+    title: string;
+    summary: string;
+    creativeRationale: string;
+    tradeoffs?: string[];
+    scope: ChangePlanScope;
+    status?: StoryChangePlanStatus;
+    impactReport: ChangeImpactReport;
+    operations: ProposedChangeOperation[];
+    sourceMessageId?: string | null;
+  }): Promise<StoryChangePlanEntity>;
+  findById(planId: string): Promise<StoryChangePlanEntity | null>;
+  findPendingBySession(sessionId: string): Promise<StoryChangePlanEntity | null>;
+  listBySession(
+    sessionId: string,
+    filters?: { status?: StoryChangePlanStatus; limit?: number },
+  ): Promise<StoryChangePlanEntity[]>;
+  updateStatus(
+    planId: string,
+    data: Partial<{
+      status: StoryChangePlanStatus;
+      approvedMessageId: string | null;
+      executionSummary: string | null;
+      operations: ProposedChangeOperation[];
+    }>,
+  ): Promise<StoryChangePlanEntity>;
+  markPendingSuperseded(sessionId: string, exceptPlanId?: string): Promise<void>;
+}
+
+export interface UniverseCreationAuthorizationRepository {
+  create(input: {
+    sessionId: string;
+    userId: string;
+    conceptArtifactId: string;
+    conceptRevision: number;
+    briefArtifactId: string;
+    briefRevision: number;
+    authorizationMethod: "button" | "natural_language";
+    authorizationText?: string | null;
+    idempotencyKey: string;
+    universeId?: string | null;
+    generationRunId?: string | null;
+    jobId?: string | null;
+  }): Promise<{ authorization: UniverseCreationAuthorizationEntity; created: boolean }>;
+  findBySessionAndRevisions(
+    sessionId: string,
+    conceptRevision: number,
+    briefRevision: number,
+  ): Promise<UniverseCreationAuthorizationEntity | null>;
+  findByIdempotencyKey(idempotencyKey: string): Promise<UniverseCreationAuthorizationEntity | null>;
+  findLatestBySession(sessionId: string): Promise<UniverseCreationAuthorizationEntity | null>;
+  updateDispatchRefs(
+    id: string,
+    data: Partial<{
+      universeId: string | null;
+      generationRunId: string | null;
+      jobId: string | null;
+    }>,
+  ): Promise<UniverseCreationAuthorizationEntity>;
+}
+
 export interface RepositoryRegistry {
   users: UserRepository;
   sessions: SessionRepository;
@@ -793,6 +1201,14 @@ export interface RepositoryRegistry {
   generationRuns: GenerationRunRepository;
   auditLogs: AuditLogRepository;
   outbox: OutboxRepository;
+  creationSessions: CreationSessionRepository;
+  creationMessages: CreationMessageRepository;
+  creationArtifacts: CreationArtifactRepository;
+  creationAnalytics: CreationAnalyticsRepository;
+  creationDecisions?: CreationDecisionRepository;
+  universeAuthorizations?: UniverseCreationAuthorizationRepository;
+  storyDependencies?: StoryDependencyRepository;
+  storyChangePlans?: StoryChangePlanRepository;
 }
 
 export interface UnitOfWork {

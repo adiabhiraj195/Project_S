@@ -32,7 +32,8 @@ const PIPELINE_STEPS = [
   {
     step: "04",
     title: "Audio Reader & Player",
-    detail: "Listen scene-by-scene with narration pacing controls and persistent playback bookmarks.",
+    detail:
+      "Listen scene-by-scene with narration pacing controls and persistent playback bookmarks.",
     icon: HeadphonesIcon,
   },
 ];
@@ -55,8 +56,15 @@ export default function HomePage() {
           </p>
           <div className="mt-8 flex flex-wrap items-center gap-3">
             <Link
-              href="/dashboard"
+              href="/studio"
               className="inline-flex items-center gap-2 rounded-lg bg-accent px-5 py-2.5 text-sm font-semibold text-slate-950 shadow-sm transition hover:bg-accentHover"
+            >
+              <SparklesIcon className="h-4 w-4" />
+              <span>Start in Story Studio</span>
+            </Link>
+            <Link
+              href="/dashboard"
+              className="inline-flex items-center gap-2 rounded-lg border border-borderStrong bg-surfaceElevated px-5 py-2.5 text-sm font-medium text-white transition hover:border-accent"
             >
               <span>Open Studio Dashboard</span>
               <ChevronRightIcon className="h-4 w-4" />
@@ -112,7 +120,10 @@ export default function HomePage() {
         </div>
       </section>
 
-      <section aria-labelledby="workspace-status-heading" className="mt-10 grid gap-5 md:grid-cols-3">
+      <section
+        aria-labelledby="workspace-status-heading"
+        className="mt-10 grid gap-5 md:grid-cols-3"
+      >
         <h2 id="workspace-status-heading" className="sr-only">
           Platform Modules
         </h2>
@@ -142,8 +153,9 @@ export default function HomePage() {
             <h3 className="text-sm font-semibold text-white">Audio-First Episodes</h3>
           </div>
           <p className="mt-2.5 text-sm text-slate-300">
-            Structured scenes rendered to audio drama, narration script, screenplay, or prose with
-            spoken-word pacing budgets.
+            Structured episodes rendered to novel prose, short story, screenplay, audio drama,
+            audiobook narration, stage play, or interactive fiction with format-aware quality and
+            word-count budgets.
           </p>
         </div>
       </section>

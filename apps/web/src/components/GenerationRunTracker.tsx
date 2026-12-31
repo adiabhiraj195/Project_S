@@ -14,6 +14,36 @@ const TERMINAL_STATUSES = new Set([
   "cancelled",
 ]);
 
+const CONVERSION_STAGE_LABELS: Record<string, string> = {
+  validateConversionRequest: "Queued",
+  loadConversionContext: "Queued",
+  extractSourceStoryCanon: "Generating",
+  convertToTargetFormat: "Generating",
+  validateStoryPreservation: "Validating",
+  validateTargetFormat: "Validating",
+  evaluateConvertedVersion: "Evaluating",
+  reviseConvertedVersion: "Generating",
+  persistConvertedVersion: "Completed",
+  awaitConversionReview: "Completed",
+  approveConvertedVersion: "Completed",
+  rejectConvertedVersion: "Completed",
+};
+
+function formatStageDisplay(run: GenerationRunDto): string {
+  if (run.workflowType === "episode_format_conversion") {
+    if (run.status === "failed") return "Failed";
+    if (run.status === "queued") return "Queued";
+    if (run.currentNode && CONVERSION_STAGE_LABELS[run.currentNode]) {
+      return `${CONVERSION_STAGE_LABELS[run.currentNode]} (${run.currentNode})`;
+    }
+    if (run.status === "awaiting_review" || run.status === "approved") {
+      return "Completed";
+    }
+    return "Generating";
+  }
+  return run.currentNode ?? "queued";
+}
+
 export function GenerationRunTracker({
   runId,
   initialRun,
@@ -126,12 +156,15 @@ export function GenerationRunTracker({
           </span>
           <div>
             <p className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-              {run.workflowType} generation · {run.id.slice(0, 8)}
+              {run.workflowType === "episode_format_conversion"
+                ? "Format Conversion"
+                : `${run.workflowType} generation`}{" "}
+              · {run.id.slice(0, 8)}
             </p>
             <p className="mt-1 text-sm font-medium text-white">
               Current stage:{" "}
               <code className="rounded-md border border-borderSubtle bg-canvas px-2 py-0.5 font-mono text-xs text-amber-300">
-                {run.currentNode ?? "queued"}
+                {formatStageDisplay(run)}
               </code>
             </p>
           </div>

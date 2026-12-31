@@ -41,18 +41,75 @@ export const plotThreadStatusSchema = z.enum([
 ]);
 export type PlotThreadStatus = z.infer<typeof plotThreadStatusSchema>;
 
-export const outputFormatChoiceSchema = z.enum([
-  "prose",
+export const CANONICAL_EPISODE_FORMAT_IDS = [
+  "novel_prose",
+  "short_story",
   "screenplay",
-  "narration_script",
   "audio_drama",
+  "audiobook_narration",
+  "stage_play",
+  "interactive_fiction",
+] as const;
+
+export const LEGACY_EPISODE_FORMAT_IDS = ["prose", "narration_script"] as const;
+
+export type CanonicalEpisodeFormat = (typeof CANONICAL_EPISODE_FORMAT_IDS)[number];
+export type LegacyEpisodeFormat = (typeof LEGACY_EPISODE_FORMAT_IDS)[number];
+
+export interface EpisodeFormatCatalogItem {
+  id: CanonicalEpisodeFormat;
+  displayName: string;
+  description: string;
+}
+
+export const EPISODE_FORMAT_CATALOG: ReadonlyArray<EpisodeFormatCatalogItem> = [
+  {
+    id: "novel_prose",
+    displayName: "Novel-style prose",
+    description: "Traditional book reading experience",
+  },
+  {
+    id: "short_story",
+    displayName: "Short story",
+    description: "Compact, complete literary narrative",
+  },
+  {
+    id: "screenplay",
+    displayName: "Screenplay",
+    description: "Film and video production",
+  },
+  {
+    id: "audio_drama",
+    displayName: "Audio drama",
+    description: "Voice actors, SFX, ambience and music",
+  },
+  {
+    id: "audiobook_narration",
+    displayName: "Audiobook narration",
+    description: "Spoken version of literary prose",
+  },
+  {
+    id: "stage_play",
+    displayName: "Stage play",
+    description: "Theatre and live performance",
+  },
+  {
+    id: "interactive_fiction",
+    displayName: "Interactive fiction",
+    description: "Branching choices and alternative story paths",
+  },
+];
+
+export const outputFormatChoiceSchema = z.enum([
+  ...CANONICAL_EPISODE_FORMAT_IDS,
+  ...LEGACY_EPISODE_FORMAT_IDS,
 ]);
 
 export const autoGenerationConfigSchema = z.object({
   enabled: z.boolean().default(false),
   approvalPolicy: z.literal("review_required").default("review_required"),
-  defaultFormat: outputFormatChoiceSchema.default("audio_drama"),
-  defaultDurationMinutes: z.number().int().min(1).max(60).default(7),
+  defaultFormat: outputFormatChoiceSchema.nullable().default(null),
+  defaultDurationMinutes: z.number().int().min(1).max(180).nullable().default(null),
   maxPendingDrafts: z.number().int().min(1).max(5).default(1),
 });
 export type AutoGenerationConfig = z.infer<typeof autoGenerationConfigSchema>;
@@ -63,7 +120,7 @@ export const arcCreationInputSchema = z.object({
   concept: nonEmptyStringSchema.max(5000),
   theme: z.string().trim().max(300).optional(),
   tone: z.string().trim().max(300).optional(),
-  targetEpisodeCount: z.number().int().min(2).max(24).default(5),
+  targetEpisodeCount: z.number().int().min(2).max(24).optional(),
   focusCharacterIds: z.array(uuidSchema).default([]),
   constraints: z.array(nonEmptyStringSchema.max(500)).default([]),
   idempotencyKey: z.string().trim().min(1).max(128).optional(),
@@ -130,6 +187,122 @@ export const plotThreadSchema = z.object({
 });
 export type PlotThreadContract = z.infer<typeof plotThreadSchema>;
 
+export const arcSubplotSchema = z.object({
+  id: stableIdSchema,
+  title: nonEmptyStringSchema.max(200),
+  description: nonEmptyStringSchema.max(1500),
+  involvedCharacterIds: z.array(stableIdSchema).default([]),
+  episodeIds: z.array(stableIdSchema).default([]),
+  status: plotThreadStatusSchema.default("active"),
+});
+export type ArcSubplot = z.infer<typeof arcSubplotSchema>;
+
+export const arcForeshadowingPayoffSchema = z.object({
+  id: stableIdSchema,
+  setupDescription: nonEmptyStringSchema.max(1000),
+  payoffDescription: nonEmptyStringSchema.max(1000),
+  setupEpisodeSequence: z.number().int().positive(),
+  payoffEpisodeSequence: z.number().int().positive().nullable().default(null),
+  relatedCharacterIds: z.array(stableIdSchema).default([]),
+  status: z.enum(["seeded", "developing", "paid_off", "orphaned"]).default("seeded"),
+});
+export type ArcForeshadowingPayoff = z.infer<typeof arcForeshadowingPayoffSchema>;
+
+export const arcNarrativePlanSchema = z.object({
+  centralConflict: z.string().trim().max(2000).optional(),
+  dramaticQuestion: z.string().trim().max(1000).optional(),
+  actStructureSummary: z.string().trim().max(3000).optional(),
+  turningPoints: z
+    .object({
+      incitingIncident: z.string().trim().max(1000).optional(),
+      midpointShift: z.string().trim().max(1000).optional(),
+      crisis: z.string().trim().max(1000).optional(),
+      climax: z.string().trim().max(1000).optional(),
+      resolution: z.string().trim().max(1000).optional(),
+    })
+    .optional(),
+  endingConcept: z.string().trim().max(2000).optional(),
+  endingImplications: z.string().trim().max(2000).optional(),
+  targetEpisodeCount: z.number().int().min(1).max(30).optional(),
+  subplots: z.array(arcSubplotSchema).default([]),
+  foreshadowingAndPayoffs: z.array(arcForeshadowingPayoffSchema).default([]),
+});
+export type ArcNarrativePlan = z.infer<typeof arcNarrativePlanSchema>;
+
+export const arcRestructureOperationTypeSchema = z.enum([
+  "redesign_ending",
+  "change_midpoint",
+  "change_climax",
+  "introduce_subplot",
+  "resolve_subplot",
+  "change_character_arc",
+  "expand_episode_count",
+  "reduce_episode_count",
+  "merge_episodes",
+  "split_episode",
+  "reorder_episodes",
+  "redistribute_events",
+]);
+export type ArcRestructureOperationType = z.infer<typeof arcRestructureOperationTypeSchema>;
+
+export const arcRestructureParametersSchema = z.object({
+  targetEpisodeCount: z.number().int().min(1).max(30).optional(),
+  sourceEpisodeIds: z.array(stableIdSchema).optional(),
+  targetEpisodeId: stableIdSchema.optional(),
+  newSequenceOrder: z.array(stableIdSchema).optional(),
+  endingDescription: z.string().trim().max(2000).optional(),
+  turningPointFocus: z
+    .enum(["inciting_incident", "midpoint", "crisis", "climax", "resolution"])
+    .optional(),
+  subplotTitle: z.string().trim().max(200).optional(),
+  subplotDescription: z.string().trim().max(1500).optional(),
+  characterId: stableIdSchema.optional(),
+  characterArcDirection: z.string().trim().max(1500).optional(),
+  eventSummary: z.string().trim().max(1500).optional(),
+  rationale: z.string().trim().max(1500).optional(),
+});
+export type ArcRestructureParameters = z.infer<typeof arcRestructureParametersSchema>;
+
+export const affectedEpisodeImpactSchema = z.object({
+  episodeId: stableIdSchema.optional(),
+  roadmapItemId: stableIdSchema,
+  sequence: z.number().int().positive(),
+  title: nonEmptyStringSchema.max(200),
+  existingStatus: z.string().trim().max(80),
+  impactClassification: z.enum([
+    "must_revise",
+    "should_review",
+    "may_revise",
+    "unaffected",
+    "conflicting",
+  ]),
+  actionTaken: z.enum([
+    "preserved",
+    "updated",
+    "merged",
+    "split",
+    "added",
+    "removed",
+    "flagged_for_review",
+  ]),
+  reason: nonEmptyStringSchema.max(1000),
+});
+export type AffectedEpisodeImpact = z.infer<typeof affectedEpisodeImpactSchema>;
+
+export const arcRestructureProposalSchema = z.object({
+  operation: arcRestructureOperationTypeSchema,
+  summary: nonEmptyStringSchema.max(2000),
+  creativeReasoning: nonEmptyStringSchema.max(2000),
+  tradeoffs: z.array(nonEmptyStringSchema.max(500)).default([]),
+  parameters: arcRestructureParametersSchema,
+  beforeEpisodeCount: z.number().int().positive(),
+  afterEpisodeCount: z.number().int().positive(),
+  episodeImpacts: z.array(affectedEpisodeImpactSchema).default([]),
+  preservesApprovedEpisodes: z.boolean().default(true),
+  requiresUserConfirmation: z.boolean().default(true),
+});
+export type ArcRestructureProposal = z.infer<typeof arcRestructureProposalSchema>;
+
 export const episodeRoadmapItemSchema = z.object({
   id: stableIdSchema,
   sequence: z.number().int().positive(),
@@ -145,6 +318,11 @@ export const episodeRoadmapItemSchema = z.object({
   endingType: endingTypeSchema,
   estimatedDurationMinutes: z.number().int().min(1).max(60).default(7),
   status: roadmapItemStatusSchema.default("planned"),
+  narrativePurpose: z.string().trim().max(1500).optional(),
+  majorEvents: z.array(nonEmptyStringSchema.max(500)).optional(),
+  revelations: z.array(nonEmptyStringSchema.max(500)).optional(),
+  foreshadowingRefs: z.array(nonEmptyStringSchema.max(200)).optional(),
+  payoffRefs: z.array(nonEmptyStringSchema.max(200)).optional(),
 });
 export type EpisodeRoadmapItemContract = z.infer<typeof episodeRoadmapItemSchema>;
 
@@ -168,6 +346,7 @@ export const storyArcPlanSchema = z.object({
   majorRevelations: z.array(nonEmptyStringSchema.max(1000)).default([]),
   unresolvedPlotThreads: z.array(plotThreadSchema).default([]),
   roadmap: z.array(episodeRoadmapItemSchema).min(1),
+  narrativeStructure: arcNarrativePlanSchema.optional(),
 });
 export type StoryArcPlan = z.infer<typeof storyArcPlanSchema>;
 

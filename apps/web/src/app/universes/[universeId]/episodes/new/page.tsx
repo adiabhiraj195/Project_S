@@ -3,13 +3,23 @@
 import Link from "next/link";
 import { useParams, useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useMemo, useState, type SyntheticEvent } from "react";
-import type { EndingType, EpisodeType, OutputFormat } from "@story-engine/contracts";
+import {
+  outputFormatSchema,
+  type EndingType,
+  type EpisodeType,
+  type OutputFormat,
+} from "@story-engine/contracts";
 import { AppShell } from "../../../../../components/AppShell";
 import { useRequireAuth } from "../../../../../components/AuthProvider";
 import { Breadcrumbs } from "../../../../../components/Breadcrumbs";
 import { GenerationRunTracker } from "../../../../../components/GenerationRunTracker";
 import { AlertTriangleIcon, HeadphonesIcon } from "../../../../../components/Icons";
 import { ApiClientError, apiClient } from "../../../../../lib/api-client";
+import {
+  getEpisodeFormatDescription,
+  getEpisodeFormatLabel,
+  getEpisodeFormatOptions,
+} from "../../../../../lib/episode-formats";
 import type {
   CharacterDto,
   EpisodeRoadmapItemDto,
@@ -26,6 +36,13 @@ function NewEpisodeContent() {
 
   const initialArcId = searchParams.get("arcId") ?? "";
   const initialRoadmapId = searchParams.get("roadmapItemId") ?? "";
+  const rawInitialFormat = searchParams.get("format");
+  const parsedInitialFormat = rawInitialFormat
+    ? outputFormatSchema.safeParse(rawInitialFormat)
+    : null;
+  const initialFormat: OutputFormat = parsedInitialFormat?.success
+    ? parsedInitialFormat.data
+    : "novel_prose";
 
   const [universe, setUniverse] = useState<UniverseDto | null>(null);
   const [arcs, setArcs] = useState<StoryArcDto[]>([]);
@@ -41,7 +58,7 @@ function NewEpisodeContent() {
   const [title, setTitle] = useState("");
   const [synopsis, setSynopsis] = useState("");
   const [prompt, setPrompt] = useState("");
-  const [format, setFormat] = useState<OutputFormat>("audio_drama");
+  const [format, setFormat] = useState<OutputFormat>(initialFormat);
   const [durationMinutes, setDurationMinutes] = useState(2);
   const [narrationWordsPerMinute, setNarrationWordsPerMinute] = useState(145);
   const [endingPreference, setEndingPreference] = useState<EndingType>("reveal");
@@ -83,6 +100,16 @@ function NewEpisodeContent() {
     if (!user || !universeId) return;
     void loadBaseData();
   }, [user, universeId, loadBaseData]);
+
+  const selectedArc = useMemo(
+    () => arcs.find((a) => a.id === selectedArcId) ?? null,
+    [arcs, selectedArcId],
+  );
+
+  useEffect(() => {
+    if (episodeType !== "arc_dependent" || !selectedArc || parsedInitialFormat?.success) return;
+    setFormat(selectedArc.autoGenerationConfig.defaultFormat ?? "novel_prose");
+  }, [episodeType, selectedArc, parsedInitialFormat?.success]);
 
   useEffect(() => {
     if (!selectedArcId || episodeType !== "arc_dependent") {
@@ -174,6 +201,7 @@ function NewEpisodeContent() {
         synopsis: synopsis.trim() || prompt.trim().slice(0, 300),
         durationMinutes,
         format,
+        outputFormat: format,
       });
       setCreatedEpisodeId(created.id);
 
@@ -181,6 +209,7 @@ function NewEpisodeContent() {
         durationMinutes,
         narrationWordsPerMinute,
         format,
+        outputFormat: format,
         prompt: prompt.trim(),
         focusCharacterIds,
         endingPreference,
@@ -337,9 +366,7 @@ function NewEpisodeContent() {
                     checked={episodeType === "arc_dependent"}
                     onChange={() => setEpisodeType("arc_dependent")}
                   />
-                  <span>
-                    Arc-Dependent Episode {arcs.length === 0 ? "(No approved arcs)" : ""}
-                  </span>
+                  <span>Arc-Dependent Episode {arcs.length === 0 ? "(No approved arcs)" : ""}</span>
                 </label>
               </div>
             </fieldset>
@@ -427,11 +454,22 @@ function NewEpisodeContent() {
                   onChange={(e) => setFormat(e.target.value as OutputFormat)}
                   className="mt-1.5 w-full rounded-lg border border-borderSubtle bg-canvas px-3.5 py-2 text-sm text-white"
                 >
-                  <option value="audio_drama">Audio Drama Script</option>
-                  <option value="narration_script">Audio Narration Script</option>
-                  <option value="screenplay">Screenplay</option>
-                  <option value="prose">Narrative Prose</option>
+                  {getEpisodeFormatOptions(format).map((option) => (
+                    <option key={option.id} value={option.id}>
+                      {option.displayName} — {option.description}
+                    </option>
+                  ))}
                 </select>
+                <p className="mt-1 text-xs text-slate-400">
+                  {getEpisodeFormatDescription(format)}
+                </p>
+                {episodeType === "arc_dependent" && selectedArc && (
+                  <p className="mt-1 text-xs text-amber-200/80">
+                    {selectedArc.autoGenerationConfig.defaultFormat
+                      ? `Arc format remembered: ${getEpisodeFormatLabel(selectedArc.autoGenerationConfig.defaultFormat)} (you can override here anytime).`
+                      : "No format locked for this arc yet — your choice (default: Novel-style prose) will be remembered for future episodes."}
+                  </p>
+                )}
               </div>
             </div>
 

@@ -79,6 +79,7 @@ function SidebarContent({
   const isDashboardEpisodes = pathname === "/dashboard" && dashboardView === "episodes";
   const isDashboardRuns = pathname === "/dashboard" && dashboardView === "runs";
   const isNewUniverse = pathname === "/universes/new";
+  const isStudio = pathname.startsWith("/studio");
 
   const activeUniverse = universes.find((u) => u.id === activeUniverseId) ?? null;
 
@@ -88,12 +89,20 @@ function SidebarContent({
 
   const universeSections = activeUniverseId
     ? [
-        { id: "overview", label: "Overview & Bible", icon: <BookOpenIcon className="h-4 w-4 shrink-0" /> },
+        {
+          id: "overview",
+          label: "Overview & Bible",
+          icon: <BookOpenIcon className="h-4 w-4 shrink-0" />,
+        },
         { id: "rules", label: "World Rules", icon: <ScaleIcon className="h-4 w-4 shrink-0" /> },
         { id: "locations", label: "Locations", icon: <MapPinIcon className="h-4 w-4 shrink-0" /> },
         { id: "characters", label: "Characters", icon: <UsersIcon className="h-4 w-4 shrink-0" /> },
         { id: "arcs", label: "Story Arcs", icon: <GitBranchIcon className="h-4 w-4 shrink-0" /> },
-        { id: "episodes", label: "Episodes", icon: <HeadphonesIcon className="h-4 w-4 shrink-0" /> },
+        {
+          id: "episodes",
+          label: "Episodes",
+          icon: <HeadphonesIcon className="h-4 w-4 shrink-0" />,
+        },
         { id: "versions", label: "Versions", icon: <HistoryIcon className="h-4 w-4 shrink-0" /> },
       ]
     : [];
@@ -174,6 +183,16 @@ function SidebarContent({
                 </p>
               )}
               <nav aria-label="Studio" className="mt-1.5 space-y-1">
+                <Link
+                  href="/studio"
+                  onClick={onNavigate}
+                  aria-current={isStudio ? "page" : undefined}
+                  title={collapsed ? "Creation Studio" : undefined}
+                  className={linkBaseClass}
+                >
+                  <SparklesIcon className="h-4 w-4 shrink-0 text-accent" />
+                  <span className={collapsed ? "sr-only" : "truncate"}>Creation Studio</span>
+                </Link>
                 <Link
                   href="/dashboard"
                   onClick={onNavigate}

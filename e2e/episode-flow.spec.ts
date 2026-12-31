@@ -57,12 +57,17 @@ test("drafts an arc-linked episode, reviews quality and selective memory proposa
     timeout: 25_000,
   });
 
-  // 4. Open Episode Roadmap tab -> Ep 1 eligible, Ep 2 blocked -> click Draft Episode
+  // 4. Open Episode Roadmap tab -> Ep 1 eligible, Ep 2 blocked -> click Draft Episode -> Format prompt asks once
   await page.getByRole("tab", { name: /Episode Roadmap \(2\)/i }).click();
   const rm1 = page.getByTestId("roadmap-item-1");
   const rm2 = page.getByTestId("roadmap-item-2");
   await expect(rm2).toContainText("Blocked until prerequisite episodes are approved or published");
-  await rm1.getByRole("link", { name: /Draft Episode/i }).click();
+  await rm1.getByRole("button", { name: /Draft Episode/i }).click();
+  await expect(
+    page.getByRole("heading", { name: "Choose Episode Format for This Arc" }),
+  ).toBeVisible();
+  await expect(page.getByRole("radio", { name: /Novel-style prose/i })).toBeChecked();
+  await page.getByRole("dialog").getByRole("button", { name: "Continue to Episode Studio" }).click();
 
   await expect(page).toHaveURL(/\/universes\/[0-9a-f-]+\/episodes\/new/, { timeout: 20_000 });
 

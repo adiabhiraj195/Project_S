@@ -44,7 +44,7 @@ export interface LangSmithTraceOptions<TResult = unknown> {
 export interface WorkflowGraphTraceConfigParams {
   threadId: string;
   runName: string;
-  workflowType: "universe" | "arc" | "episode";
+  workflowType: "universe" | "arc" | "episode" | "episode_format_conversion";
   action: "start" | "resume";
   runId: string;
   userId: string;
@@ -228,7 +228,7 @@ export function buildWorkflowTraceConfig(params: WorkflowGraphTraceConfigParams)
 }
 
 export interface WorkflowExecutionTraceParams {
-  workflowType: "universe" | "arc" | "episode";
+  workflowType: "universe" | "arc" | "episode" | "episode_format_conversion";
   graphName: string;
   run: {
     id: string;

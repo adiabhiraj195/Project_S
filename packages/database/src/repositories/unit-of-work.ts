@@ -22,6 +22,16 @@ import {
   PrismaGenerationRunRepository,
   PrismaOutboxRepository,
 } from "./workflow-audit-outbox-repo.js";
+import {
+  PrismaCreationAnalyticsRepository,
+  PrismaCreationArtifactRepository,
+  PrismaCreationDecisionRepository,
+  PrismaCreationMessageRepository,
+  PrismaCreationSessionRepository,
+  PrismaStoryChangePlanRepository,
+  PrismaStoryDependencyRepository,
+  PrismaUniverseCreationAuthorizationRepository,
+} from "./creation-session-repo.js";
 
 export function createRepositoryRegistry(db: DbClient): RepositoryRegistry {
   return {
@@ -39,6 +49,14 @@ export function createRepositoryRegistry(db: DbClient): RepositoryRegistry {
     generationRuns: new PrismaGenerationRunRepository(db),
     auditLogs: new PrismaAuditLogRepository(db),
     outbox: new PrismaOutboxRepository(db),
+    creationSessions: new PrismaCreationSessionRepository(db),
+    creationMessages: new PrismaCreationMessageRepository(db),
+    creationArtifacts: new PrismaCreationArtifactRepository(db),
+    creationAnalytics: new PrismaCreationAnalyticsRepository(db),
+    creationDecisions: new PrismaCreationDecisionRepository(db),
+    universeAuthorizations: new PrismaUniverseCreationAuthorizationRepository(db),
+    storyDependencies: new PrismaStoryDependencyRepository(db),
+    storyChangePlans: new PrismaStoryChangePlanRepository(db),
   };
 }
 

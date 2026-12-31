@@ -151,9 +151,9 @@ export function UniverseCharactersTab({
             <span>AI Proposed Characters &amp; Relationships (Pending Canon Approval)</span>
           </h2>
           <div className="mt-3 grid gap-3 md:grid-cols-2">
-            {draftPreviewCharacters.map((c) => (
+            {draftPreviewCharacters.map((c, idx) => (
               <div
-                key={c.id}
+                key={`${c.id}-${idx}`}
                 className="rounded-lg border border-amber-500/30 bg-surface p-3.5 text-sm"
               >
                 <p className="font-semibold text-white">
@@ -167,8 +167,8 @@ export function UniverseCharactersTab({
           </div>
           {draftPreviewRelationships && draftPreviewRelationships.length > 0 && (
             <ul className="mt-3 list-disc space-y-1 pl-5 text-xs text-slate-200">
-              {draftPreviewRelationships.map((r) => (
-                <li key={r.id}>
+              {draftPreviewRelationships.map((r, idx) => (
+                <li key={`${r.id}-${idx}`}>
                   {r.relationshipType}: {r.description} ({r.currentState.trustLevel})
                 </li>
               ))}

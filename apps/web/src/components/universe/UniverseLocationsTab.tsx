@@ -93,9 +93,9 @@ export function UniverseLocationsTab({
             <span>AI Proposed Locations (Pending Canon Approval)</span>
           </h2>
           <div className="mt-3 grid gap-3 md:grid-cols-2">
-            {draftPreviewLocations.map((loc) => (
+            {draftPreviewLocations.map((loc, idx) => (
               <div
-                key={loc.id}
+                key={`${loc.id}-${idx}`}
                 className="rounded-lg border border-amber-500/30 bg-surface p-4 text-sm"
               >
                 <p className="font-semibold text-white">

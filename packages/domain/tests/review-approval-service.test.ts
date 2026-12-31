@@ -171,9 +171,8 @@ function createBaseFixture(proposals: ProposedMemoryChangeEntity[]) {
     episodes: {
       findById: vi.fn(() => Promise.resolve(episode)),
       findVersionByNumber: vi.fn(() => Promise.resolve(version)),
-      updateDraftWithConcurrency: vi.fn(
-        (_id: string, _ver: number, data: Partial<EpisodeEntity>) =>
-          Promise.resolve({ ...episode, ...data }),
+      updateDraftWithConcurrency: vi.fn((_id: string, _ver: number, data: Partial<EpisodeEntity>) =>
+        Promise.resolve({ ...episode, ...data }),
       ),
       markVersionPublished: vi.fn(() => Promise.resolve({ ...version, isPublished: true })),
     },
@@ -196,9 +195,7 @@ function createBaseFixture(proposals: ProposedMemoryChangeEntity[]) {
           ...input,
         }),
       ),
-      findPlotThreadById: vi.fn((id: string) =>
-        Promise.resolve(id === THREAD_ID ? thread : null),
-      ),
+      findPlotThreadById: vi.fn((id: string) => Promise.resolve(id === THREAD_ID ? thread : null)),
       updatePlotThread,
       createPlotThread,
       createCharacterKnowledge,
@@ -253,9 +250,7 @@ function createBaseFixture(proposals: ProposedMemoryChangeEntity[]) {
   };
 }
 
-function makeProposal(
-  overrides: Partial<ProposedMemoryChangeEntity>,
-): ProposedMemoryChangeEntity {
+function makeProposal(overrides: Partial<ProposedMemoryChangeEntity>): ProposedMemoryChangeEntity {
   const now = new Date();
   return {
     id: "aaaaaaaa-0000-4000-8000-000000000001",

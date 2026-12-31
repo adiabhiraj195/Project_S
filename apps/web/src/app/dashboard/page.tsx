@@ -1,7 +1,6 @@
 "use client";
 
 import Link from "next/link";
-import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useMemo, useState } from "react";
 import { AppShell } from "../../components/AppShell";
 import { useRequireAuth } from "../../components/AuthProvider";
@@ -14,20 +13,26 @@ import {
   SearchIcon,
   SparklesIcon,
 } from "../../components/Icons";
-import { RunStatusBadge, EpisodeStatusBadge, UniverseStatusBadge } from "../../components/StatusBadge";
+import {
+  RunStatusBadge,
+  EpisodeStatusBadge,
+  UniverseStatusBadge,
+} from "../../components/StatusBadge";
 import { ApiClientError, apiClient } from "../../lib/api-client";
+import { useUrlSearchParamState } from "../../lib/use-url-search-param-state";
 import type { EpisodeSummaryDto, GenerationRunDto, UniverseDto } from "../../lib/types";
 
 type DashboardView = "all" | "universes" | "episodes" | "runs";
 
+const resolveDashboardView = (raw: string | null): DashboardView =>
+  raw === "universes" || raw === "episodes" || raw === "runs" ? raw : "all";
+
 function DashboardContent() {
   const { user, loading: authLoading } = useRequireAuth();
-  const router = useRouter();
-  const searchParams = useSearchParams();
-
-  const rawView = searchParams.get("view");
-  const activeView: DashboardView =
-    rawView === "universes" || rawView === "episodes" || rawView === "runs" ? rawView : "all";
+  const [activeView, setActiveView] = useUrlSearchParamState<DashboardView>(
+    "view",
+    resolveDashboardView,
+  );
 
   const [universes, setUniverses] = useState<UniverseDto[]>([]);
   const [runs, setRuns] = useState<GenerationRunDto[]>([]);
@@ -74,13 +79,10 @@ function DashboardContent() {
   }, [user]);
 
   const setView = (view: DashboardView) => {
-    router.push(view === "all" ? "/dashboard" : `/dashboard?view=${view}`);
+    setActiveView(view, view === "all" ? "/dashboard" : `/dashboard?view=${view}`);
   };
 
-  const universeNameMap = useMemo(
-    () => new Map(universes.map((u) => [u.id, u.name])),
-    [universes],
-  );
+  const universeNameMap = useMemo(() => new Map(universes.map((u) => [u.id, u.name])), [universes]);
 
   const filteredUniverses = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -138,12 +140,21 @@ function DashboardContent() {
             production.
           </p>
         </div>
-        <Link
-          href="/universes/new"
-          className="inline-flex items-center gap-2 rounded-lg bg-accent px-4 py-2.5 text-sm font-semibold text-slate-950 shadow-sm transition hover:bg-accentHover"
-        >
-          + Create Universe
-        </Link>
+        <div className="flex flex-wrap items-center gap-2">
+          <Link
+            href="/studio"
+            className="inline-flex items-center gap-2 rounded-lg bg-accent px-4 py-2.5 text-sm font-semibold text-slate-950 shadow-sm transition hover:bg-accentHover"
+          >
+            <SparklesIcon className="h-4 w-4" />
+            <span>Story Creation Studio</span>
+          </Link>
+          <Link
+            href="/universes/new"
+            className="inline-flex items-center gap-2 rounded-lg border border-borderStrong bg-surfaceElevated px-4 py-2.5 text-sm font-medium text-white shadow-sm transition hover:border-accent hover:text-accent"
+          >
+            + Create Universe
+          </Link>
+        </div>
       </div>
 
       {error && (
@@ -232,10 +243,11 @@ function DashboardContent() {
                   type="button"
                   aria-pressed={activeView === item.id}
                   onClick={() => setView(item.id)}
-                  className={`rounded-lg px-3 py-1.5 text-xs font-medium transition ${activeView === item.id
-                    ? "bg-accent text-slate-950 font-semibold"
-                    : "text-slate-300 hover:bg-surfaceElevated hover:text-white"
-                    }`}
+                  className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                    activeView === item.id
+                      ? "bg-accent text-slate-950"
+                      : "text-slate-300 hover:bg-surfaceElevated hover:text-white"
+                  }`}
                 >
                   {item.label}
                 </button>
@@ -258,9 +270,7 @@ function DashboardContent() {
                 <select
                   aria-label="Filter universes by status"
                   value={statusFilter}
-                  onChange={(e) =>
-                    setStatusFilter(e.target.value as "all" | "approved" | "draft")
-                  }
+                  onChange={(e) => setStatusFilter(e.target.value as "all" | "approved" | "draft")}
                   className="rounded-lg border border-borderSubtle bg-canvas px-2.5 py-1.5 text-xs text-slate-200 focus:border-accent"
                 >
                   <option value="all">All statuses</option>
@@ -369,7 +379,8 @@ function DashboardContent() {
               </div>
               {filteredEpisodes.length === 0 ? (
                 <div className="rounded-xl border border-borderSubtle bg-surface p-6 text-sm text-slate-400">
-                  No episodes drafted or published yet. Open an approved universe workspace to begin.
+                  No episodes drafted or published yet. Open an approved universe workspace to
+                  begin.
                 </div>
               ) : (
                 <div className="grid gap-3 md:grid-cols-2">

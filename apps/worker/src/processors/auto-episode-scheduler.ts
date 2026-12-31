@@ -9,6 +9,7 @@ import {
 } from "@story-engine/domain";
 import { buildGenerationJobId, type AppLogger } from "@story-engine/shared";
 import type { AutoEpisodeCheckHandler } from "./outbox-processor.js";
+import { PROVISIONAL_SYSTEM_EPISODE_FORMAT } from "../workflows/director/production-preferences.js";
 
 const ACTIVE_OR_PENDING_STATUSES = new Set(["draft", "generating", "review"]);
 
@@ -156,8 +157,8 @@ export class AutoEpisodeScheduler implements AutoEpisodeCheckHandler {
         }
 
         const durationMinutes =
-          arc.autoGenerationConfig.defaultDurationMinutes || nextItem.estimatedDurationMinutes;
-        const format = arc.autoGenerationConfig.defaultFormat;
+          arc.autoGenerationConfig.defaultDurationMinutes ?? nextItem.estimatedDurationMinutes;
+        const format = arc.autoGenerationConfig.defaultFormat ?? PROVISIONAL_SYSTEM_EPISODE_FORMAT;
 
         const episode = await tx.episodes.create({
           universeId: universe.id,
@@ -196,6 +197,7 @@ export class AutoEpisodeScheduler implements AutoEpisodeCheckHandler {
             durationMinutes,
             narrationWordsPerMinute: 145,
             format,
+            outputFormat: format,
             prompt: `${nextItem.premise} Objective: ${nextItem.objective}.${setupText}`,
             focusCharacterIds: nextItem.focusCharacterIds,
             endingPreference: nextItem.endingType,
@@ -258,6 +260,7 @@ export class AutoEpisodeScheduler implements AutoEpisodeCheckHandler {
           userId: universe.ownerId,
           workflowType: "episode",
           idempotencyKey,
+          outputFormat: scheduled.run.input["outputFormat"] ?? scheduled.run.input["format"],
         },
         { jobId },
       );

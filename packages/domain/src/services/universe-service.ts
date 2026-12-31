@@ -56,7 +56,7 @@ export class UniverseService {
         genre: input.genre,
         subgenres: input.subgenres,
         tone: input.tone,
-        targetAudience: input.targetAudience,
+        targetAudience: input.targetAudience ?? "",
         contentBoundaries: input.contentBoundaries,
         worldOverview: "",
         geographySummary: "",
@@ -144,7 +144,9 @@ export class UniverseService {
         ...(input.genre !== undefined ? { genre: input.genre } : {}),
         ...(input.subgenres !== undefined ? { subgenres: input.subgenres } : {}),
         ...(input.tone !== undefined ? { tone: input.tone } : {}),
-        ...(input.targetAudience !== undefined ? { targetAudience: input.targetAudience } : {}),
+        ...(input.targetAudience !== undefined
+          ? { targetAudience: input.targetAudience ?? "" }
+          : {}),
         ...(input.contentBoundaries !== undefined
           ? { contentBoundaries: input.contentBoundaries }
           : {}),

@@ -85,17 +85,23 @@ export async function extractMemoryChangesStep(params: {
   usage: TokenUsage;
 }> {
   const tmpl = getPromptTemplate("memory.memory-extractor.v1");
+  const interactiveGuidance =
+    params.request.outputFormat === "interactive_fiction"
+      ? "This episode is interactive fiction with branching choices. Treat events in canonAnchors or shared starting premises conservatively; mark branch-specific alternate outcomes with scope 'PROPOSED'."
+      : undefined;
   const res = await params.deps.chatModel.generateStructured({
     promptId: tmpl.id,
-    promptVersion: tmpl.version,
+    promptVersion: `${tmpl.version}:${params.request.outputFormat}`,
     systemPrompt: tmpl.systemPrompt,
     userPrompt: tmpl.buildUserPrompt({
       episode: {
         id: params.context.episode.id,
         title: params.structuredEpisode.episodeTitle,
         type: params.request.episodeType,
+        outputFormat: params.request.outputFormat,
         storyArcId: params.context.storyArc?.id ?? null,
       },
+      ...(interactiveGuidance ? { formatExtractionGuidance: interactiveGuidance } : {}),
       structuredEpisode: params.structuredEpisode,
       renderedText: params.renderedEpisode.text,
       knownCharacters: params.context.characters.map((c) => ({

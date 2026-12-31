@@ -1,17 +1,30 @@
 import type {
+  ApproveCreationArtifactRequest,
+  AuthorizeUniverseCreationRequest,
+  ConvertEpisodeFormatRequest,
   CreateCharacterRequest,
+  CreateCreationSessionRequest,
   CreateEpisodeRequest,
+  CreateEpisodeRequestInput,
   CreateLocationRequest,
   CreateRelationshipRequest,
   CreateStoryArcRequest,
   CreateUniverseRequest,
   CreateWorldRuleRequest,
+  DecideChangePlanRequest,
   GenerateEpisodeBody,
   GenerateStoryArcRequest,
   LoginRequest,
+  PatchCreationArtifactRequest,
+  RegenerateEpisodeVersionRequest,
   RegisterRequest,
   ReorderRoadmapRequest,
   ReviewActionRequest,
+  ReviewEpisodeVersionRequest,
+  ReviseCreationArtifactRequest,
+  SelectAlternativeRequest,
+  SendCreationMessageRequest,
+  UndoCreationMutationRequest,
   UniverseCreationInput,
   UpdateCharacterRequest,
   UpdateEpisodeDraftRequest,
@@ -29,6 +42,12 @@ import type {
   AuthResponseDto,
   CharacterDto,
   CharacterRelationshipDto,
+  ConvertEpisodeFormatResponseDto,
+  CreationArtifactDto,
+  CreationMessageDto,
+  CreationProgressEvent,
+  CreationSessionDetail,
+  CreationSessionDto,
   EpisodeDto,
   EpisodeRoadmapItemDto,
   EpisodeSummaryDto,
@@ -42,9 +61,13 @@ import type {
   PlotThreadDto,
   ProposedMemoryChangeDto,
   PublishEpisodeResultDto,
+  ReviewEpisodeVersionResponseDto,
+  SendCreationMessageResponse,
   StoryArcDto,
   StoryArcVersionDto,
+  StoryChangePlan,
   TtsAudioStatusDto,
+  UniverseCreationAuthorization,
   UniverseDto,
   UniverseVersionDto,
   WorldRuleDto,
@@ -509,7 +532,10 @@ export class StoryEngineApiClient {
     return res.data;
   }
 
-  async createEpisode(universeId: string, input: CreateEpisodeRequest): Promise<EpisodeDto> {
+  async createEpisode(
+    universeId: string,
+    input: CreateEpisodeRequest | CreateEpisodeRequestInput,
+  ): Promise<EpisodeDto> {
     const res = await this.request<EpisodeDto>(`/universes/${universeId}/episodes`, {
       method: "POST",
       body: input,
@@ -581,6 +607,54 @@ export class StoryEngineApiClient {
   async getEpisodeVersion(episodeId: string, versionId: string): Promise<EpisodeVersionDto> {
     const res = await this.request<EpisodeVersionDto>(
       `/episodes/${episodeId}/versions/${versionId}`,
+    );
+    return res.data;
+  }
+
+  async convertEpisodeFormat(
+    episodeId: string,
+    input: ConvertEpisodeFormatRequest,
+    idempotencyKey?: string,
+  ): Promise<ConvertEpisodeFormatResponseDto> {
+    const res = await this.request<ConvertEpisodeFormatResponseDto>(
+      `/episodes/${episodeId}/versions/convert`,
+      {
+        method: "POST",
+        body: input,
+        ...(idempotencyKey ? { idempotencyKey } : {}),
+      },
+    );
+    return res.data;
+  }
+
+  async reviewEpisodeVersion(
+    episodeId: string,
+    versionId: string,
+    input: ReviewEpisodeVersionRequest,
+  ): Promise<ReviewEpisodeVersionResponseDto> {
+    const res = await this.request<ReviewEpisodeVersionResponseDto>(
+      `/episodes/${episodeId}/versions/${versionId}/review`,
+      {
+        method: "POST",
+        body: input,
+      },
+    );
+    return res.data;
+  }
+
+  async regenerateEpisodeVersion(
+    episodeId: string,
+    versionId: string,
+    input: RegenerateEpisodeVersionRequest = {},
+    idempotencyKey?: string,
+  ): Promise<ConvertEpisodeFormatResponseDto> {
+    const res = await this.request<ConvertEpisodeFormatResponseDto>(
+      `/episodes/${episodeId}/versions/${versionId}/regenerate`,
+      {
+        method: "POST",
+        body: input,
+        ...(idempotencyKey ? { idempotencyKey } : {}),
+      },
     );
     return res.data;
   }
@@ -689,6 +763,259 @@ export class StoryEngineApiClient {
 
   streamRunEventsUrl(runId: string): string {
     return `${this.getApiBaseUrl()}/api/v1/generation-runs/${runId}/events`;
+  }
+
+  // Story Creation Studio Sessions
+  async listCreationSessions(params?: {
+    status?: string;
+    mode?: string;
+    universeId?: string;
+    limit?: number;
+  }): Promise<CreationSessionDto[]> {
+    const query = new URLSearchParams();
+    if (params?.status) query.set("status", params.status);
+    if (params?.mode) query.set("mode", params.mode);
+    if (params?.universeId) query.set("universeId", params.universeId);
+    if (params?.limit) query.set("limit", String(params.limit));
+    const qs = query.toString();
+    const res = await this.request<CreationSessionDto[]>(`/creation-sessions${qs ? `?${qs}` : ""}`);
+    return res.data;
+  }
+
+  async createCreationSession(input: CreateCreationSessionRequest): Promise<{
+    session: CreationSessionDto;
+    initialMessage: CreationMessageDto;
+    jobEnqueued: boolean;
+  }> {
+    const res = await this.request<{
+      session: CreationSessionDto;
+      initialMessage: CreationMessageDto;
+      jobEnqueued: boolean;
+    }>("/creation-sessions", {
+      method: "POST",
+      body: input,
+    });
+    return res.data;
+  }
+
+  async getCreationSession(sessionId: string): Promise<CreationSessionDetail> {
+    const res = await this.request<CreationSessionDetail>(`/creation-sessions/${sessionId}`);
+    return res.data;
+  }
+
+  async sendCreationMessage(
+    sessionId: string,
+    input: SendCreationMessageRequest,
+  ): Promise<SendCreationMessageResponse> {
+    const res = await this.request<SendCreationMessageResponse>(
+      `/creation-sessions/${sessionId}/messages`,
+      {
+        method: "POST",
+        body: input,
+      },
+    );
+    return res.data;
+  }
+
+  async listCreationMessages(sessionId: string): Promise<CreationMessageDto[]> {
+    const res = await this.request<CreationMessageDto[]>(
+      `/creation-sessions/${sessionId}/messages`,
+    );
+    return res.data;
+  }
+
+  async listCreationArtifacts(sessionId: string): Promise<CreationArtifactDto[]> {
+    const res = await this.request<CreationArtifactDto[]>(
+      `/creation-sessions/${sessionId}/artifacts`,
+    );
+    return res.data;
+  }
+
+  async patchCreationArtifact(
+    sessionId: string,
+    artifactId: string,
+    input: PatchCreationArtifactRequest,
+  ): Promise<{
+    session: CreationSessionDto;
+    artifact: CreationArtifactDto;
+    updatedArtifacts: CreationArtifactDto[];
+  }> {
+    const res = await this.request<{
+      session: CreationSessionDto;
+      artifact: CreationArtifactDto;
+      updatedArtifacts: CreationArtifactDto[];
+    }>(`/creation-sessions/${sessionId}/artifacts/${artifactId}`, {
+      method: "PATCH",
+      body: input,
+    });
+    return res.data;
+  }
+
+  async approveCreationArtifact(
+    sessionId: string,
+    artifactId: string,
+    input: ApproveCreationArtifactRequest,
+  ): Promise<{
+    session: CreationSessionDto;
+    artifact: CreationArtifactDto | null;
+    nextStage: string;
+    generationRunId: string | null;
+    approvalKind: string;
+  }> {
+    const res = await this.request<{
+      session: CreationSessionDto;
+      artifact: CreationArtifactDto | null;
+      nextStage: string;
+      generationRunId: string | null;
+      approvalKind: string;
+    }>(`/creation-sessions/${sessionId}/artifacts/${artifactId}/approve`, {
+      method: "POST",
+      body: input,
+    });
+    return res.data;
+  }
+
+  async authorizeUniverseCreation(
+    sessionId: string,
+    input: AuthorizeUniverseCreationRequest,
+  ): Promise<{
+    session: CreationSessionDto;
+    authorization: UniverseCreationAuthorization | null;
+    universeId: string;
+    generationRunId: string;
+    deduplicated: boolean;
+  }> {
+    const res = await this.request<{
+      session: CreationSessionDto;
+      authorization: UniverseCreationAuthorization | null;
+      universeId: string;
+      generationRunId: string;
+      deduplicated: boolean;
+    }>(`/creation-sessions/${sessionId}/authorize-universe`, {
+      method: "POST",
+      body: input,
+    });
+    return res.data;
+  }
+
+  async reviseCreationArtifact(
+    sessionId: string,
+    artifactId: string,
+    input: ReviseCreationArtifactRequest,
+  ): Promise<
+    | SendCreationMessageResponse
+    | { session: CreationSessionDto; artifact: CreationArtifactDto | null; jobEnqueued: boolean }
+  > {
+    const res = await this.request<
+      | SendCreationMessageResponse
+      | { session: CreationSessionDto; artifact: CreationArtifactDto | null; jobEnqueued: boolean }
+    >(`/creation-sessions/${sessionId}/artifacts/${artifactId}/revise`, {
+      method: "POST",
+      body: input,
+    });
+    return res.data;
+  }
+
+  async approveChangePlan(
+    sessionId: string,
+    planId: string,
+    input?: DecideChangePlanRequest,
+  ): Promise<{ changePlan: StoryChangePlan; jobEnqueued: boolean }> {
+    const res = await this.request<{ changePlan: StoryChangePlan; jobEnqueued: boolean }>(
+      `/creation-sessions/${sessionId}/change-plans/${planId}/approve`,
+      {
+        method: "POST",
+        body: input ?? {},
+      },
+    );
+    return res.data;
+  }
+
+  async rejectChangePlan(
+    sessionId: string,
+    planId: string,
+    input?: DecideChangePlanRequest,
+  ): Promise<{ changePlan: StoryChangePlan }> {
+    const res = await this.request<{ changePlan: StoryChangePlan }>(
+      `/creation-sessions/${sessionId}/change-plans/${planId}/reject`,
+      {
+        method: "POST",
+        body: input ?? {},
+      },
+    );
+    return res.data;
+  }
+
+  async pauseCreationSession(sessionId: string): Promise<{
+    session: CreationSessionDto;
+    message: CreationMessageDto;
+  }> {
+    const res = await this.request<{ session: CreationSessionDto; message: CreationMessageDto }>(
+      `/creation-sessions/${sessionId}/pause`,
+      { method: "POST", body: {} },
+    );
+    return res.data;
+  }
+
+  async selectAlternative(
+    sessionId: string,
+    input: SelectAlternativeRequest,
+  ): Promise<SendCreationMessageResponse> {
+    const res = await this.request<SendCreationMessageResponse>(
+      `/creation-sessions/${sessionId}/alternatives/select`,
+      {
+        method: "POST",
+        body: input,
+      },
+    );
+    return res.data;
+  }
+
+  async undoCreationMutation(
+    sessionId: string,
+    input?: UndoCreationMutationRequest,
+  ): Promise<{
+    undone: boolean;
+    idempotentReplay: boolean;
+    session: CreationSessionDto;
+    restoredArtifact: CreationArtifactDto | null;
+    revertedRevision: number | null;
+    targetRevision: number | null;
+  }> {
+    const res = await this.request<{
+      undone: boolean;
+      idempotentReplay: boolean;
+      session: CreationSessionDto;
+      restoredArtifact: CreationArtifactDto | null;
+      revertedRevision: number | null;
+      targetRevision: number | null;
+    }>(`/creation-sessions/${sessionId}/undo`, {
+      method: "POST",
+      body: input ?? {},
+    });
+    return res.data;
+  }
+
+  async resumeCreationSession(sessionId: string): Promise<{
+    session: CreationSessionDto;
+    message: CreationMessageDto;
+  }> {
+    const res = await this.request<{ session: CreationSessionDto; message: CreationMessageDto }>(
+      `/creation-sessions/${sessionId}/resume`,
+      { method: "POST", body: {} },
+    );
+    return res.data;
+  }
+
+  async getCreationProgress(sessionId: string): Promise<CreationProgressEvent> {
+    const res = await this.request<CreationProgressEvent>(
+      `/creation-sessions/${sessionId}/progress`,
+    );
+    return res.data;
+  }
+
+  streamCreationEventsUrl(sessionId: string): string {
+    return `${this.getApiBaseUrl()}/api/v1/creation-sessions/${sessionId}/events`;
   }
 }
 

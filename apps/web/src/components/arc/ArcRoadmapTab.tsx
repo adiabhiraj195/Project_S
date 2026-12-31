@@ -1,16 +1,31 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useState } from "react";
-import type { ArcStatus, EndingType } from "@story-engine/contracts";
+import type {
+  ArcStatus,
+  AutoGenerationConfig,
+  EndingType,
+  OutputFormat,
+} from "@story-engine/contracts";
 import { ApiClientError, apiClient } from "../../lib/api-client";
-import type { CharacterDto, EpisodeDto, EpisodeRoadmapItemDto } from "../../lib/types";
+import type {
+  CanonicalOutputFormat,
+  CharacterDto,
+  EpisodeDto,
+  EpisodeRoadmapItemDto,
+} from "../../lib/types";
+import { ChooseEpisodeFormatDialog } from "../episode/ChooseEpisodeFormatDialog";
 import { AlertTriangleIcon } from "../Icons";
 
 export function ArcRoadmapTab({
   universeId,
   arcId,
   arcStatus,
+  arcVersion,
+  autoGenerationConfig,
+  defaultFormat = null,
   items,
   episodes = [],
   characters,
@@ -19,11 +34,15 @@ export function ArcRoadmapTab({
   universeId: string;
   arcId: string;
   arcStatus: ArcStatus;
+  arcVersion?: number;
+  autoGenerationConfig?: AutoGenerationConfig;
+  defaultFormat?: OutputFormat | null;
   items: EpisodeRoadmapItemDto[];
   episodes?: EpisodeDto[];
   characters: CharacterDto[];
   onChanged: () => Promise<void>;
 }) {
+  const router = useRouter();
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editTitle, setEditTitle] = useState("");
   const [editPremise, setEditPremise] = useState("");
@@ -32,6 +51,8 @@ export function ArcRoadmapTab({
   const [editEnding, setEditEnding] = useState<EndingType>("reveal");
   const [editDeps, setEditDeps] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
+  const [savingFormatChoice, setSavingFormatChoice] = useState(false);
+  const [pendingFormatItem, setPendingFormatItem] = useState<EpisodeRoadmapItemDto | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const sorted = [...items].sort((a, b) => a.sequence - b.sequence);
@@ -396,13 +417,24 @@ export function ArcRoadmapTab({
                             </span>
                           );
                         }
+                        if (defaultFormat) {
+                          return (
+                            <Link
+                              href={`/universes/${universeId}/episodes/new?arcId=${arcId}&roadmapItemId=${item.id}&format=${defaultFormat}`}
+                              className="rounded-lg bg-accent px-3.5 py-1.5 text-xs font-semibold text-slate-950 transition hover:bg-accentHover"
+                            >
+                              Draft Episode →
+                            </Link>
+                          );
+                        }
                         return (
-                          <Link
-                            href={`/universes/${universeId}/episodes/new?arcId=${arcId}&roadmapItemId=${item.id}`}
+                          <button
+                            type="button"
+                            onClick={() => setPendingFormatItem(item)}
                             className="rounded-lg bg-accent px-3.5 py-1.5 text-xs font-semibold text-slate-950 transition hover:bg-accentHover"
                           >
                             Draft Episode →
-                          </Link>
+                          </button>
                         );
                       })()}
                     </div>
@@ -413,6 +445,46 @@ export function ArcRoadmapTab({
           })}
         </ol>
       )}
+
+      <ChooseEpisodeFormatDialog
+        open={pendingFormatItem !== null}
+        title="Choose Episode Format for This Arc"
+        subtitle={
+          pendingFormatItem
+            ? `Episode ${pendingFormatItem.sequence}: ${pendingFormatItem.title}`
+            : undefined
+        }
+        description="No output format has been chosen for this arc yet. Select a format below (default: Novel-style prose) — subsequent episodes in this arc will automatically remember your selection."
+        confirmLabel="Continue to Episode Studio"
+        defaultFormat="novel_prose"
+        submitting={savingFormatChoice}
+        onClose={() => setPendingFormatItem(null)}
+        onConfirm={async (chosenFormat: CanonicalOutputFormat) => {
+          const item = pendingFormatItem;
+          if (!item) return;
+          setSavingFormatChoice(true);
+          try {
+            if (arcVersion !== undefined && autoGenerationConfig) {
+              await apiClient.updateStoryArc(arcId, {
+                expectedVersion: arcVersion,
+                autoGenerationConfig: {
+                  ...autoGenerationConfig,
+                  defaultFormat: chosenFormat,
+                },
+              });
+              await onChanged();
+            }
+          } catch (err) {
+            setError(err instanceof ApiClientError ? err.message : "Failed to save arc default format.");
+          } finally {
+            setSavingFormatChoice(false);
+            setPendingFormatItem(null);
+            router.push(
+              `/universes/${universeId}/episodes/new?arcId=${arcId}&roadmapItemId=${item.id}&format=${chosenFormat}`,
+            );
+          }
+        }}
+      />
     </div>
   );
 }

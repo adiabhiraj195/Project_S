@@ -145,6 +145,20 @@ export class GenerationRunService {
       if (input.draftVersion !== episode.currentDraftVersion) {
         throw new ConflictError("Episode draft version is stale.", "STALE_VERSION");
       }
+    } else if (run.workflowType === "episode_format_conversion" && run.episodeId) {
+      const episode = await this.repos.episodes.findById(run.episodeId);
+      if (!episode) throw new NotFoundError("Episode not found.");
+      const targetVersionId =
+        typeof run.input["targetVersionId"] === "string" ? run.input["targetVersionId"] : null;
+      if (targetVersionId) {
+        const targetVer = await this.repos.episodes.findVersionById(targetVersionId);
+        if (!targetVer || targetVer.episodeId !== run.episodeId) {
+          throw new NotFoundError("Target episode version not found.");
+        }
+        if (input.draftVersion !== targetVer.version) {
+          throw new ConflictError("Converted episode version is stale.", "STALE_VERSION");
+        }
+      }
     }
     return run;
   }

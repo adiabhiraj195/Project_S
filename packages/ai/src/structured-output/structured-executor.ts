@@ -5,7 +5,7 @@ export class ConcurrencyLimiter {
   private activeCount = 0;
   private readonly queue: Array<() => void> = [];
 
-  constructor(private readonly maxConcurrent: number) { }
+  constructor(private readonly maxConcurrent: number) {}
 
   async run<T>(fn: () => Promise<T>): Promise<T> {
     if (this.activeCount >= this.maxConcurrent) {

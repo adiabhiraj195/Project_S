@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useParams, useRouter, useSearchParams } from "next/navigation";
+import { useParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { AppShell } from "../../../components/AppShell";
 import { useRequireAuth } from "../../../components/AuthProvider";
@@ -32,6 +32,7 @@ import {
   UniverseVersionsTab,
 } from "../../../components/universe/UniverseVersionsAndArcs";
 import { ApiClientError, apiClient } from "../../../lib/api-client";
+import { useUrlSearchParamState } from "../../../lib/use-url-search-param-state";
 import type {
   CharacterDto,
   CharacterRelationshipDto,
@@ -45,13 +46,7 @@ import type {
 } from "../../../lib/types";
 
 type WorkspaceTab =
-  | "overview"
-  | "rules"
-  | "locations"
-  | "characters"
-  | "arcs"
-  | "episodes"
-  | "versions";
+  "overview" | "rules" | "locations" | "characters" | "arcs" | "episodes" | "versions";
 
 const VALID_TABS = new Set<WorkspaceTab>([
   "overview",
@@ -63,27 +58,18 @@ const VALID_TABS = new Set<WorkspaceTab>([
   "versions",
 ]);
 
+const resolveWorkspaceTab = (raw: string | null): WorkspaceTab =>
+  raw && VALID_TABS.has(raw as WorkspaceTab) ? (raw as WorkspaceTab) : "overview";
+
 function UniverseWorkspaceContent() {
   const { user, loading: authLoading } = useRequireAuth();
   const params = useParams<{ universeId: string }>();
-  const router = useRouter();
-  const searchParams = useSearchParams();
   const universeId = params.universeId;
 
-  const urlTab = searchParams.get("tab") as WorkspaceTab | null;
-  const [tab, setTab] = useState<WorkspaceTab>(
-    urlTab && VALID_TABS.has(urlTab) ? urlTab : "overview",
-  );
-
-  useEffect(() => {
-    if (urlTab && VALID_TABS.has(urlTab) && urlTab !== tab) {
-      setTab(urlTab);
-    }
-  }, [urlTab, tab]);
+  const [tab, setTab] = useUrlSearchParamState<WorkspaceTab>("tab", resolveWorkspaceTab);
 
   const handleSelectTab = (nextTab: WorkspaceTab) => {
-    setTab(nextTab);
-    router.replace(`/universes/${universeId}?tab=${nextTab}`, { scroll: false });
+    setTab(nextTab, `/universes/${universeId}?tab=${nextTab}`);
   };
 
   const [universe, setUniverse] = useState<UniverseDto | null>(null);
@@ -239,7 +225,7 @@ function UniverseWorkspaceContent() {
         genre: universe.genre,
         subgenres: universe.subgenres,
         tone: universe.tone,
-        targetAudience: universe.targetAudience,
+        targetAudience: universe.targetAudience.trim() || null,
         contentBoundaries: universe.contentBoundaries,
       });
       setRuns((prev) => [dispatch.run, ...prev]);
@@ -277,7 +263,11 @@ function UniverseWorkspaceContent() {
 
   const tabs: Array<SectionTabItem<WorkspaceTab>> = [
     { id: "overview", label: "Overview & Bible", icon: <BookOpenIcon className="h-4 w-4" /> },
-    { id: "rules", label: `World Rules (${rules.length})`, icon: <ScaleIcon className="h-4 w-4" /> },
+    {
+      id: "rules",
+      label: `World Rules (${rules.length})`,
+      icon: <ScaleIcon className="h-4 w-4" />,
+    },
     {
       id: "locations",
       label: `Locations (${locations.length})`,
@@ -308,10 +298,7 @@ function UniverseWorkspaceContent() {
   return (
     <AppShell>
       <Breadcrumbs
-        items={[
-          { label: "Studio Dashboard", href: "/dashboard" },
-          { label: universe.name },
-        ]}
+        items={[{ label: "Studio Dashboard", href: "/dashboard" }, { label: universe.name }]}
       />
 
       <header
@@ -375,6 +362,13 @@ function UniverseWorkspaceContent() {
             {universe.status === "approved" && (
               <>
                 <Link
+                  href={`/studio?universeId=${universe.id}`}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-accent/50 bg-accent/15 px-3.5 py-2 text-xs font-semibold text-accent transition hover:bg-accent/25"
+                >
+                  <SparklesIcon className="h-3.5 w-3.5" />
+                  <span>Story Director Chat</span>
+                </Link>
+                <Link
                   href={`/universes/${universe.id}/arcs/new`}
                   className="rounded-lg border border-borderStrong bg-surfaceElevated px-3.5 py-2 text-xs font-semibold text-white transition hover:border-accent hover:text-accent"
                 >
@@ -401,8 +395,8 @@ function UniverseWorkspaceContent() {
           ) : (
             <span>
               Pre-approval Draft: Edit the World Bible or preview AI entities below, then click{" "}
-              <strong className="text-emerald-300">Approve &amp; Promote to Canon</strong> to
-              unlock arcs and episodes.
+              <strong className="text-emerald-300">Approve &amp; Promote to Canon</strong> to unlock
+              arcs and episodes.
             </span>
           )}
           <div className="flex items-center gap-3 font-mono text-[11px]">

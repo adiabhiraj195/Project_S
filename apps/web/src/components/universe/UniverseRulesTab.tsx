@@ -92,9 +92,9 @@ export function UniverseRulesTab({
             <span>AI Proposed Rules (Pending Canon Approval)</span>
           </h2>
           <div className="mt-3 grid gap-3 md:grid-cols-2">
-            {draftPreviewRules.map((rule) => (
+            {draftPreviewRules.map((rule, idx) => (
               <div
-                key={rule.id}
+                key={`${rule.id}-${idx}`}
                 className="rounded-lg border border-amber-500/30 bg-surface p-4 text-sm"
               >
                 <div className="flex items-center justify-between gap-2">

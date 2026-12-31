@@ -1,5 +1,6 @@
 import type {
   CreateEpisodeRequest,
+  CreateEpisodeRequestInput,
   UpdateEpisodeDraftRequest,
   UpsertPlaybackProgressRequest,
 } from "@story-engine/contracts";
@@ -11,10 +12,11 @@ import type {
   PaginationParams,
   PlaybackProgressEntity,
   RepositoryRegistry,
+  StoryArcEntity,
   UnitOfWork,
 } from "../repositories.js";
 import { renderStructuredEpisode } from "../rules/episode-renderer.js";
-import { countNarrationWordsFromStructuredEpisode, countWords } from "../rules/word-count.js";
+import { countFormatWordCount, countWords } from "../rules/word-count.js";
 import { requireOwnedUniverse } from "./authorization.js";
 
 export interface EpisodeAudioProvider {
@@ -36,19 +38,28 @@ export class EpisodeService {
   async createEpisode(
     userId: string,
     universeId: string,
-    input: CreateEpisodeRequest,
+    input: CreateEpisodeRequest | CreateEpisodeRequestInput,
+    options?: { explicitFormatProvided?: boolean },
   ): Promise<EpisodeEntity> {
     await requireOwnedUniverse(this.repos, universeId, userId);
+    if (input.format && input.outputFormat && input.format !== input.outputFormat) {
+      throw new ValidationError(
+        `Conflicting format ('${input.format}') and outputFormat ('${input.outputFormat}') values provided.`,
+      );
+    }
 
     if (input.type === "standalone" && (input.storyArcId || input.roadmapItemId)) {
       throw new ValidationError("Standalone episodes cannot belong to an arc or roadmap item.");
     }
 
+    const explicitFormatProvided =
+      options?.explicitFormatProvided ?? (input.outputFormat !== undefined || input.format !== undefined);
+    let arc: StoryArcEntity | null = null;
     if (input.type === "arc_dependent") {
       if (!input.storyArcId) {
         throw new ValidationError("storyArcId is required for arc-dependent episodes.");
       }
-      const arc = await this.repos.storyArcs.findById(input.storyArcId);
+      arc = await this.repos.storyArcs.findById(input.storyArcId);
       if (!arc || arc.universeId !== universeId) {
         throw new ValidationError("storyArcId does not belong to this universe.");
       }
@@ -60,21 +71,45 @@ export class EpisodeService {
       }
     }
 
+    const resolvedFormat = explicitFormatProvided
+      ? (input.outputFormat ?? input.format ?? "novel_prose")
+      : (arc?.autoGenerationConfig.defaultFormat ?? "novel_prose");
+
+    const arcToRememberFormat =
+      arc && arc.autoGenerationConfig.defaultFormat === null && explicitFormatProvided ? arc : null;
+
     return this.uow.runInTransaction(async (tx) => {
       const episode = await tx.episodes.create({
         universeId,
         storyArcId: input.type === "arc_dependent" ? (input.storyArcId ?? null) : null,
         roadmapItemId: input.type === "arc_dependent" ? (input.roadmapItemId ?? null) : null,
-        type: input.type,
+        type: input.type ?? "standalone",
         title: input.title,
-        synopsis: input.synopsis,
-        durationMinutes: input.durationMinutes,
+        synopsis: input.synopsis ?? "",
+        durationMinutes: input.durationMinutes ?? 7,
         narrationWordsPerMinute: 145,
-        format: input.format,
+        format: resolvedFormat,
+        outputFormat: resolvedFormat,
         status: "draft",
         currentDraftVersion: 1,
         publishedVersionId: null,
       });
+
+      const storyArcRepo: Partial<typeof tx.storyArcs> = tx.storyArcs;
+      if (arcToRememberFormat && typeof storyArcRepo.updateWithVersion === "function") {
+        const freshArc =
+          typeof storyArcRepo.findById === "function"
+            ? await storyArcRepo.findById(arcToRememberFormat.id)
+            : arcToRememberFormat;
+        if (freshArc && freshArc.autoGenerationConfig.defaultFormat === null) {
+          await storyArcRepo.updateWithVersion(freshArc.id, freshArc.currentVersion, {
+            autoGenerationConfig: {
+              ...freshArc.autoGenerationConfig,
+              defaultFormat: resolvedFormat,
+            },
+          });
+        }
+      }
 
       await tx.auditLogs.create({
         userId,
@@ -172,6 +207,7 @@ export class EpisodeService {
             episodeTitle: updatedEpisode.title,
             synopsis: updatedEpisode.synopsis,
             format: updatedEpisode.format,
+            outputFormat: updatedEpisode.format,
             scenes: [],
           };
         const nextRendered =
@@ -183,8 +219,8 @@ export class EpisodeService {
               }).text
             : (currentVersion?.renderedContent ?? ""));
         const narrationWords =
-          nextStructured.scenes.length > 0
-            ? countNarrationWordsFromStructuredEpisode(nextStructured)
+          nextStructured.scenes.length > 0 || nextStructured.formatPayload
+            ? countFormatWordCount(nextStructured, updatedEpisode.format)
             : countWords(nextRendered);
 
         createdVersion = await tx.episodes.createVersion({

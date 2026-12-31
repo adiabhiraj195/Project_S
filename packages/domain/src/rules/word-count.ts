@@ -1,4 +1,9 @@
-import type { StructuredEpisode, WordCountAssessment } from "@story-engine/contracts";
+import type {
+  InteractiveFictionOutput,
+  OutputFormat,
+  StructuredEpisode,
+  WordCountAssessment,
+} from "@story-engine/contracts";
 
 export interface WordCountTargets {
   targetWordCount: number;
@@ -59,4 +64,108 @@ export function assessWordCountTolerance(
     actualWords,
     withinTolerance: actualWords >= targets.minimumWords && actualWords <= targets.maximumWords,
   };
+}
+
+function measureInteractivePathWords(payload: InteractiveFictionOutput): number {
+  const nodeMap = new Map(payload.nodes.map((node) => [node.id, node]));
+  const dfsMax = (nodeId: string, visited: Set<string>): number => {
+    if (visited.has(nodeId)) return 0;
+    const node = nodeMap.get(nodeId);
+    if (!node) return 0;
+    const ownWords = countWords(node.narrativeText);
+    if (node.isEnding || node.choices.length === 0) {
+      return ownWords;
+    }
+    const nextVisited = new Set(visited);
+    nextVisited.add(nodeId);
+    let maxChild = 0;
+    for (const choice of node.choices) {
+      maxChild = Math.max(maxChild, dfsMax(choice.targetNodeId, nextVisited));
+    }
+    return ownWords + maxChild;
+  };
+  return dfsMax(payload.startNodeId, new Set());
+}
+
+export function getFormatToleranceRatio(format: OutputFormat): number {
+  switch (format) {
+    case "interactive_fiction":
+      return 0.35;
+    case "novel_prose":
+    case "short_story":
+    case "screenplay":
+    case "stage_play":
+      return 0.2;
+    case "audio_drama":
+    case "audiobook_narration":
+    case "prose":
+    case "narration_script":
+      return 0.1;
+  }
+}
+
+export function countFormatWordCount(
+  episode: StructuredEpisode,
+  explicitFormat?: OutputFormat,
+): number {
+  const format = explicitFormat ?? episode.outputFormat ?? episode.format;
+  const payload = episode.formatPayload;
+
+  if (format === "interactive_fiction" && payload?.outputFormat === "interactive_fiction") {
+    return measureInteractivePathWords(payload);
+  }
+  if (payload?.outputFormat === "novel_prose" || payload?.outputFormat === "short_story") {
+    return payload.sections.reduce(
+      (sum, section) =>
+        sum + section.paragraphs.reduce((pSum, p) => pSum + countWords(p.text), 0),
+      0,
+    );
+  }
+  if (payload?.outputFormat === "audiobook_narration") {
+    return payload.segments.reduce(
+      (sum, seg) => sum + seg.passages.reduce((pSum, p) => pSum + countWords(p.text), 0),
+      0,
+    );
+  }
+  if (payload?.outputFormat === "screenplay") {
+    return payload.scenes.reduce(
+      (sum, scene) =>
+        sum +
+        scene.elements.reduce(
+          (eSum, el) => eSum + (el.type === "transition" ? 0 : countWords(el.text)),
+          0,
+        ),
+      0,
+    );
+  }
+  if (payload?.outputFormat === "stage_play") {
+    return payload.acts.reduce(
+      (actSum, act) =>
+        actSum +
+        act.scenes.reduce(
+          (sceneSum, scene) =>
+            sceneSum +
+            scene.elements.reduce((eSum, el) => eSum + countWords(el.text), 0),
+          0,
+        ),
+      0,
+    );
+  }
+
+  return countNarrationWordsFromStructuredEpisode(episode);
+}
+
+export function assessFormatWordCountTolerance(
+  episode: StructuredEpisode,
+  format: OutputFormat,
+  durationMinutes: number,
+  wordsPerMinute = 145,
+): WordCountAssessment {
+  const actualWords = countFormatWordCount(episode, format);
+  return assessWordCountTolerance(
+    actualWords,
+    durationMinutes,
+    wordsPerMinute,
+    getFormatToleranceRatio(format),
+  );
 }

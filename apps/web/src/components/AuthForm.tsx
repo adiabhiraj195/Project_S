@@ -76,7 +76,10 @@ export function AuthForm({ mode }: { mode: "login" | "register" }) {
         <form onSubmit={(e) => void handleSubmit(e)} className="mt-6 space-y-4">
           {mode === "register" && (
             <div>
-              <label htmlFor="auth-display-name" className="block text-sm font-medium text-slate-200">
+              <label
+                htmlFor="auth-display-name"
+                className="block text-sm font-medium text-slate-200"
+              >
                 Display Name
               </label>
               <input

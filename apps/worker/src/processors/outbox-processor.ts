@@ -2,7 +2,7 @@ import type { Job, Queue } from "bullmq";
 import type { QueueName } from "@story-engine/contracts";
 import { outboxJobPayloadSchema } from "@story-engine/contracts";
 import type { OutboxService } from "@story-engine/domain";
-import { QUEUE_NAMES, type AppLogger } from "@story-engine/shared";
+import { QUEUE_NAMES, buildGenerationJobId, type AppLogger } from "@story-engine/shared";
 
 export interface MemoryIndexingHandler {
   handle(payload: {
@@ -74,6 +74,39 @@ export function createOutboxProcessor(deps: {
               publishedEpisodeId: readString(event.payload["publishedEpisodeId"]),
             });
           }
+          await deps.outboxService.completeEvent(event.id);
+          processed += 1;
+        } else if (event.eventType === "GENERATION_DISPATCH_REQUESTED") {
+          const runId = readString(event.payload["runId"]);
+          const userId = readString(event.payload["userId"]);
+          const workflowType = readString(event.payload["workflowType"]) || "universe";
+          const idempotencyKey = readString(event.payload["idempotencyKey"]);
+          const explicitJobId = readString(event.payload["jobId"]);
+          const targetQueueName: QueueName =
+            workflowType === "arc"
+              ? QUEUE_NAMES.ARC
+              : workflowType === "episode"
+                ? QUEUE_NAMES.EPISODE
+                : QUEUE_NAMES.UNIVERSE;
+          const targetQueue = deps.queues.get(targetQueueName);
+          if (!targetQueue) {
+            throw new Error(`Target generation queue '${targetQueueName}' unavailable.`);
+          }
+          if (!runId || !userId || !idempotencyKey) {
+            throw new Error("GENERATION_DISPATCH_REQUESTED event missing required payload fields.");
+          }
+          await targetQueue.add(
+            "start",
+            {
+              runId,
+              userId,
+              workflowType,
+              idempotencyKey,
+            },
+            {
+              jobId: explicitJobId || buildGenerationJobId(runId, "start"),
+            },
+          );
           await deps.outboxService.completeEvent(event.id);
           processed += 1;
         } else {

@@ -1,4 +1,4 @@
-import type { GenerationRunStatus } from "@story-engine/contracts";
+import type { GenerationRunStatus, OutputFormat } from "@story-engine/contracts";
 import type {
   AuditLogEntity,
   AuditLogRepository,
@@ -122,6 +122,26 @@ export class PrismaGenerationRunRepository implements GenerationRunRepository {
       take: 25,
     });
     const matched = rows.find((row) => asRecord(row.input)["roadmapItemId"] === roadmapItemId);
+    return matched ? mapGenerationRun(matched) : null;
+  }
+
+  async findActiveConversionForEpisode(
+    episodeId: string,
+    targetFormat: OutputFormat,
+  ): Promise<GenerationRunEntity | null> {
+    const rows = await this.db.generationRun.findMany({
+      where: {
+        episodeId,
+        workflowType: "episode_format_conversion",
+        status: { in: ["queued", "running", "revising"] },
+      },
+      orderBy: { createdAt: "desc" },
+      take: 25,
+    });
+    const matched = rows.find((row) => {
+      const inp = asRecord(row.input);
+      return (inp["targetFormat"] ?? inp["outputFormat"]) === targetFormat;
+    });
     return matched ? mapGenerationRun(matched) : null;
   }
 

@@ -273,6 +273,10 @@ export class PrismaStoryArcRepository implements StoryArcRepository {
     return mapRoadmapItem(row);
   }
 
+  async deleteRoadmapItem(id: string): Promise<void> {
+    await this.db.episodeRoadmapItem.delete({ where: { id } });
+  }
+
   async replaceRoadmapItems(
     storyArcId: string,
     items: Array<

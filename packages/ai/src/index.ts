@@ -6,5 +6,6 @@ export * from "./structured-output/structured-executor.js";
 export * from "./token-budget/token-budget.js";
 export * from "./prompts/security.js";
 export * from "./prompts/registry.js";
+export * from "./formats/episode-format-registry.js";
 export * from "./tracing/langsmith.js";
 export * from "./testing/fake-providers.js";

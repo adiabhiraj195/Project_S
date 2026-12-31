@@ -2,6 +2,7 @@ import type { ChatModelProvider, TokenUsage } from "@story-engine/ai";
 import type {
   EpisodeGenerationRequest,
   EpisodePlan,
+  FormatValidationReport,
   NarrativeStateAnalysis,
   RenderedEpisode,
   RetrievedMemoryItem,
@@ -61,6 +62,7 @@ export interface EpisodePipelineProgress {
   sceneOutline?: SceneOutline;
   structuredEpisode?: StructuredEpisode;
   renderedEpisode?: RenderedEpisode;
+  formatValidationReport?: FormatValidationReport;
   usage: TokenUsage;
 }
 

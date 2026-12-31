@@ -1,4 +1,9 @@
-import { getPromptTemplate, withLangSmithTrace, type TokenUsage } from "@story-engine/ai";
+import {
+  getEpisodeFormatDefinition,
+  getPromptTemplate,
+  withLangSmithTrace,
+  type TokenUsage,
+} from "@story-engine/ai";
 import {
   episodeGenerationRequestSchema,
   episodePlanSchema,
@@ -13,6 +18,7 @@ import {
 import {
   areRoadmapDependenciesSatisfied,
   calculateWordCountTargets,
+  getFormatToleranceRatio,
   StoryMemoryService,
   type WordCountTargets,
 } from "@story-engine/domain";
@@ -104,6 +110,7 @@ export async function validateEpisodeRequestStep(params: {
   const targets = calculateWordCountTargets(
     request.durationMinutes,
     request.narrationWordsPerMinute,
+    getFormatToleranceRatio(request.outputFormat),
   );
   return { request, targets };
 }
@@ -318,12 +325,19 @@ export async function createEpisodePlanStep(params: {
   analysis: NarrativeStateAnalysis;
 }): Promise<{ plan: EpisodePlan; usage: TokenUsage }> {
   const tmpl = getPromptTemplate("episode.episode-planner.v1");
+  const formatDef = getEpisodeFormatDefinition(params.request.outputFormat);
   const res = await params.deps.chatModel.generateStructured({
     promptId: tmpl.id,
     promptVersion: tmpl.version,
     systemPrompt: tmpl.systemPrompt,
     userPrompt: tmpl.buildUserPrompt({
       request: params.request,
+      outputFormat: params.request.outputFormat,
+      formatDisplayName: formatDef.displayName,
+      planningGuidance: formatDef.planningGuidance,
+      ...(params.request.narrativeConfig
+        ? { narrativeConfig: params.request.narrativeConfig }
+        : {}),
       wordCountTargets: params.targets,
       narrativeAnalysis: params.analysis,
       roadmapItem: params.context.currentRoadmapItem,
@@ -360,13 +374,20 @@ export async function architectScenesStep(params: {
   repairFeedback?: string;
 }): Promise<{ outline: SceneOutline; usage: TokenUsage }> {
   const tmpl = getPromptTemplate("episode.scene-architect.v1");
+  const formatDef = getEpisodeFormatDefinition(params.request.outputFormat);
   const res = await params.deps.chatModel.generateStructured({
     promptId: tmpl.id,
     promptVersion: tmpl.version,
     systemPrompt: tmpl.systemPrompt,
     userPrompt: tmpl.buildUserPrompt({
       episodePlan: params.plan,
-      format: params.request.format,
+      format: params.request.outputFormat,
+      outputFormat: params.request.outputFormat,
+      formatDisplayName: formatDef.displayName,
+      sceneArchitectureGuidance: formatDef.sceneArchitectureGuidance,
+      ...(params.request.narrativeConfig
+        ? { narrativeConfig: params.request.narrativeConfig }
+        : {}),
       wordCountTargets: params.targets,
       availableLocations: params.context.locations.map((l) => ({
         id: l.id,

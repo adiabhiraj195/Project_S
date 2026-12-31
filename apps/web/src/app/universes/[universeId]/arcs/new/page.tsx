@@ -130,7 +130,9 @@ export default function NewStoryArcPage() {
           <p className="text-xs font-semibold uppercase tracking-widest text-accent">
             Step 2 · Arc Planning
           </p>
-          <h1 className="mt-1 text-2xl font-semibold tracking-tight text-white">Create Story Arc</h1>
+          <h1 className="mt-1 text-2xl font-semibold tracking-tight text-white">
+            Create Story Arc
+          </h1>
           <p className="mt-1 text-sm text-slate-300">
             Plan a multi-episode narrative arc anchored strictly to canonical world rules and cast.
           </p>
@@ -150,8 +152,9 @@ export default function NewStoryArcPage() {
         >
           <AlertTriangleIcon className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" />
           <span>
-            Universe <strong>{universe.name}</strong> is currently <strong>{universe.status}</strong>.
-            Approve the universe canon before starting an AI story arc workflow.
+            Universe <strong>{universe.name}</strong> is currently{" "}
+            <strong>{universe.status}</strong>. Approve the universe canon before starting an AI
+            story arc workflow.
           </span>
         </div>
       )}

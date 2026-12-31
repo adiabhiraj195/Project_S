@@ -19,6 +19,7 @@ import {
   type LangSmithTraceContext,
   type TokenUsage,
 } from "@story-engine/ai";
+import { PROVISIONAL_SYSTEM_ARC_EPISODE_COUNT } from "./director/production-preferences.js";
 import {
   arcCreationInputSchema,
   arcMilestoneSchema,
@@ -28,12 +29,15 @@ import {
   plotThreadSchema,
   storyArcPlanSchema,
   type ArcCreationInput,
+  type ArcRestructureProposal,
   type StoryArcPlan,
 } from "@story-engine/contracts";
 import {
+  remapRoadmapItemsForRestructure,
   validateRoadmapIntegrity,
   type CharacterEntity,
   type CharacterRelationshipEntity,
+  type EpisodeEntity,
   type LocationEntity,
   type RepositoryRegistry,
   type UnitOfWork,
@@ -545,7 +549,7 @@ export function buildStoryArcGraph(deps: ArcWorkflowDeps) {
       userPrompt: tmpl.buildUserPrompt({
         phases: state.premisePart.phases,
         conflictsAndMysteries: state.conflictsPart,
-        targetEpisodeCount: state.request.targetEpisodeCount,
+        targetEpisodeCount: state.request.targetEpisodeCount ?? PROVISIONAL_SYSTEM_ARC_EPISODE_COUNT,
       }),
       schema: milestonesOutputSchema,
       schemaName: "ArcMilestonesOutput",
@@ -575,7 +579,7 @@ export function buildStoryArcGraph(deps: ArcWorkflowDeps) {
       promptVersion: tmpl.version,
       systemPrompt: tmpl.systemPrompt,
       userPrompt: tmpl.buildUserPrompt({
-        targetEpisodeCount: state.request.targetEpisodeCount,
+        targetEpisodeCount: state.request.targetEpisodeCount ?? PROVISIONAL_SYSTEM_ARC_EPISODE_COUNT,
         premise: state.premisePart,
         phases: state.premisePart.phases,
         characterIds: canon.characters.map((c) => ({ id: c.id, name: c.name })),
@@ -968,8 +972,12 @@ export function buildStoryArcGraph(deps: ArcWorkflowDeps) {
       }
 
       const existingThreads = await tx.canonAndMemory.listPlotThreads(state.universeId, arc.id);
+      const parsedEditedPlan = storyArcPlanSchema.safeParse(arc.plan);
+      const effectivePlotThreads = parsedEditedPlan.success
+        ? parsedEditedPlan.data.unresolvedPlotThreads
+        : plan.unresolvedPlotThreads;
       const existingTitles = new Set(existingThreads.map((t) => t.title.toLowerCase()));
-      for (const pt of plan.unresolvedPlotThreads) {
+      for (const pt of effectivePlotThreads) {
         if (!existingTitles.has(pt.title.toLowerCase())) {
           await tx.canonAndMemory.createPlotThread({
             universeId: state.universeId,
@@ -1213,5 +1221,150 @@ export class ArcWorkflowExecutor implements GenerationWorkflowExecutor {
         };
       },
     );
+  }
+
+  async restructureExistingArc(params: {
+    universeId: string;
+    currentPlan: StoryArcPlan;
+    proposal: ArcRestructureProposal;
+    creatorFeedback: string;
+    existingEpisodes: EpisodeEntity[];
+  }): Promise<{
+    restructuredPlan: StoryArcPlan;
+    validationIssues: ArcValidationIssue[];
+    usedFallback: boolean;
+  }> {
+    const [universe, worldRules, locations, characters, relationshipsPage] = await Promise.all([
+      this.deps.repos.universes.findById(params.universeId),
+      this.deps.repos.worldRules.listByUniverse(params.universeId),
+      this.deps.repos.locations.listByUniverse(params.universeId),
+      this.deps.repos.characters.listAllByUniverse(params.universeId),
+      this.deps.repos.relationships.listByUniverse(params.universeId, { limit: 100 }),
+    ]);
+    const validCharacterIds = new Set(characters.map((c) => c.id));
+    let candidatePlan: StoryArcPlan | null = null;
+    let usedFallback = false;
+
+    try {
+      const prompt = getPromptTemplate("arc.restructure.v1");
+      const generated = await this.deps.chatModel.generateStructured({
+        promptId: prompt.id,
+        promptVersion: prompt.version,
+        systemPrompt: prompt.systemPrompt,
+        userPrompt: prompt.buildUserPrompt({
+          operation: params.proposal.operation,
+          parameters: params.proposal.parameters,
+          creatorFeedback: params.creatorFeedback,
+          currentPlan: params.currentPlan,
+          existingEpisodes: params.existingEpisodes.map((ep) => ({
+            id: ep.id,
+            title: ep.title,
+            status: ep.status,
+            roadmapItemId: ep.roadmapItemId,
+          })),
+          canonicalUniverse: {
+            name: universe?.name,
+            tone: universe?.tone,
+            worldRules: worldRules.slice(0, 8).map((r) => ({ id: r.id, title: r.title, description: r.description })),
+            locations: locations.slice(0, 8).map((l) => ({ id: l.id, name: l.name })),
+            characters: characters.slice(0, 12).map((c) => ({ id: c.id, name: c.name, role: c.role })),
+            relationships: relationshipsPage.items.slice(0, 12).map((r) => ({
+              sourceCharacterId: r.sourceCharacterId,
+              targetCharacterId: r.targetCharacterId,
+              type: r.relationshipType,
+            })),
+          },
+        }),
+        schema: storyArcPlanSchema.omit({ schemaVersion: true }),
+        schemaName: "RestructuredStoryArcPlan",
+        temperature: 0.4,
+      });
+
+      const remappedRoadmap = normalizeRoadmapIdsToUuids(
+        remapRoadmapItemsForRestructure({
+          currentItems: params.currentPlan.roadmap,
+          proposal: params.proposal,
+          suggestedItems: generated.data.roadmap,
+        }),
+      );
+
+      candidatePlan = storyArcPlanSchema.parse({
+        ...generated.data,
+        schemaVersion: 1,
+        roadmap: remappedRoadmap,
+        narrativeStructure:
+          generated.data.narrativeStructure ??
+          params.currentPlan.narrativeStructure ?? {
+            centralConflict: generated.data.centralConflict,
+            dramaticQuestion: generated.data.mainDramaticQuestion,
+            endingConcept: generated.data.endState,
+            targetEpisodeCount: remappedRoadmap.length,
+            subplots: [],
+            foreshadowingAndPayoffs: [],
+          },
+      });
+    } catch {
+      usedFallback = true;
+      const remappedRoadmap = normalizeRoadmapIdsToUuids(
+        remapRoadmapItemsForRestructure({
+          currentItems: params.currentPlan.roadmap,
+          proposal: params.proposal,
+        }),
+      );
+      const nextEndState =
+        params.proposal.operation === "redesign_ending" &&
+        params.proposal.parameters.endingDescription
+          ? params.proposal.parameters.endingDescription
+          : params.currentPlan.endState;
+      const nextThreads =
+        params.proposal.operation === "introduce_subplot" &&
+        params.proposal.parameters.subplotTitle
+          ? [
+              ...params.currentPlan.unresolvedPlotThreads,
+              {
+                id: `subplot_${params.currentPlan.unresolvedPlotThreads.length + 1}`,
+                title: params.proposal.parameters.subplotTitle,
+                description:
+                  params.proposal.parameters.subplotDescription ??
+                  params.creatorFeedback.slice(0, 400),
+                status: "active" as const,
+                introducedByEpisodeId: null,
+                resolvedByEpisodeId: null,
+                metadata: params.proposal.parameters.characterId
+                  ? { characterId: params.proposal.parameters.characterId }
+                  : {},
+              },
+            ]
+          : params.currentPlan.unresolvedPlotThreads;
+
+      candidatePlan = storyArcPlanSchema.parse({
+        ...params.currentPlan,
+        schemaVersion: 1,
+        endState: nextEndState,
+        unresolvedPlotThreads: nextThreads,
+        roadmap: remappedRoadmap,
+        narrativeStructure: {
+          ...(params.currentPlan.narrativeStructure ?? {
+            subplots: [],
+            foreshadowingAndPayoffs: [],
+          }),
+          centralConflict: params.currentPlan.centralConflict,
+          dramaticQuestion: params.currentPlan.mainDramaticQuestion,
+          endingConcept: nextEndState,
+          targetEpisodeCount: remappedRoadmap.length,
+        },
+      });
+    }
+
+    const validationIssues = validateArcPlanDeterministic({
+      plan: candidatePlan,
+      validCharacterIds,
+    });
+
+    return {
+      restructuredPlan: candidatePlan,
+      validationIssues,
+      usedFallback,
+    };
   }
 }
