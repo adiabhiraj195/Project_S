@@ -868,9 +868,8 @@ describe("Production Neutrality & Explicit Format/Constraint Rules", () => {
     expect(rev2Concept.targetEpisodeCount).toBe(8);
     expect(rev2Concept.contentBoundaries.ageRating).toBe("TV-14");
 
-    // Step C: Subsequent creative concept revision tries to overwrite format/duration/rating in LLM response;
-    // verified production decisions MUST survive intact!
-    const plotRevisionMsg = await harness.repos.creationMessages.create({
+    // Step C1: Requesting alternatives explores directions WITHOUT mutating concept revision 2
+    const exploreAltMsg = await harness.repos.creationMessages.create({
       sessionId: session.id,
       role: "user",
       messageType: "text",
@@ -882,6 +881,67 @@ describe("Production Neutrality & Explicit Format/Constraint Rules", () => {
       targetArtifactType: "story_concept",
       targetSection: "protagonistHook",
       summaryForUser: "Exploring protagonist guilt alternatives.",
+    });
+    chat.queueStructuredResponse("director.creative-strategist.v1", {
+      focusArea: "protagonistHook",
+      critiqueNotes: [],
+      primaryRecommendation: "Anchor the guilt in a suppressed memory acquittal.",
+      recommendationReasoning: "Creates direct moral complicity.",
+      tradeoffs: ["Darkens personal arc."],
+      purposefulQuestion: null,
+      alternatives: [
+        {
+          id: "alt_scrubbed_acquittal",
+          title: "Suppressed Acquittal",
+          description:
+            "Detective Linna Sorel uncovers that her own consented memory scrub hid a corrupt acquittal.",
+          narrativeEffect: "Deepens personal complicity and stakes.",
+          tradeoffs: ["Shifts guilt from passive grief to active complicity."],
+        },
+        {
+          id: "alt_witness_sister",
+          title: "Lost Sister Evidence",
+          description: "Her sister's archived memory is missing the key testimony.",
+          narrativeEffect: "Focuses tension on family betrayal.",
+          tradeoffs: ["Pulls focus away from courtroom corruption."],
+        },
+      ],
+      shouldAdvanceToArtifacts: false,
+    });
+
+    await orchestrator.processTurn({
+      sessionId: session.id,
+      userId,
+      messageId: exploreAltMsg.message.id,
+    });
+
+    const stillRev2Art = await harness.repos.creationArtifacts.findLatestByType(
+      session.id,
+      "story_concept",
+    );
+    expect(stillRev2Art?.revision).toBe(2);
+
+    const sessionAfterExplore = await harness.repos.creationSessions.findById(session.id);
+    const presentedAltSetId = sessionAfterExplore?.creativeState?.activeAlternativeSetId;
+    expect(presentedAltSetId).toBeTruthy();
+    if (!presentedAltSetId) {
+      throw new Error("Expected presentedAltSetId after alternative exploration");
+    }
+
+    // Step C2: Selecting the alternative applies it AND adversarial LLM production overrides are stripped;
+    // verified production decisions MUST survive intact into rev 3!
+    const applyAltMsg = await harness.repos.creationMessages.create({
+      sessionId: session.id,
+      role: "user",
+      messageType: "text",
+      content: "Apply Option 1 (Suppressed Acquittal)",
+      structuredPayload: {
+        selectedAlternative: {
+          alternativeSetId: presentedAltSetId,
+          alternativeId: "alt_scrubbed_acquittal",
+          expectedRevision: 2,
+        },
+      },
     });
     chat.queueStructuredResponse("director.concept-reviser.v1", {
       concept: {
@@ -903,7 +963,7 @@ describe("Production Neutrality & Explicit Format/Constraint Rules", () => {
     await orchestrator.processTurn({
       sessionId: session.id,
       userId,
-      messageId: plotRevisionMsg.message.id,
+      messageId: applyAltMsg.message.id,
     });
 
     const rev3Art = await harness.repos.creationArtifacts.findLatestByType(

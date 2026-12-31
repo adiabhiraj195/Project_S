@@ -2,6 +2,7 @@
 
 import { useEffect, useRef } from "react";
 import type {
+  AlternativeSet,
   ChangeImpactReport,
   CreationMessageDto,
   CreationProgressEvent,
@@ -32,16 +33,29 @@ export function ChatTimeline({
   stage,
   progress,
   awaitingAssistant,
+  alternativeSets = [],
+  currentConceptRevision,
+  applyingAlternativeKey = null,
   onSelectStarter,
   onSelectAlternative,
+  onSelectAlternativeOption,
   onRetry,
 }: {
   messages: CreationMessageDto[];
   stage: CreationStage;
   progress: CreationProgressEvent | null;
   awaitingAssistant: boolean;
+  alternativeSets?: AlternativeSet[];
+  currentConceptRevision?: number;
+  applyingAlternativeKey?: string | null;
   onSelectStarter: (prompt: string) => Promise<void>;
   onSelectAlternative?: (prompt: string) => Promise<void>;
+  onSelectAlternativeOption?: (params: {
+    alternativeSetId: string;
+    alternativeId: string;
+    title: string;
+    expectedRevision: number;
+  }) => Promise<void>;
   onRetry: () => Promise<void>;
 }) {
   const bottomRef = useRef<HTMLDivElement | null>(null);
@@ -113,6 +127,10 @@ export function ChatTimeline({
                 const payload = msg.structuredPayload;
                 if (!payload || isUser) return null;
                 const hypotheticalOnly = payload["hypotheticalOnly"] === true;
+                const msgAltSet = payload["alternativeSet"] as AlternativeSet | undefined;
+                const liveAltSet = msgAltSet
+                  ? (alternativeSets.find((s) => s.id === msgAltSet.id) ?? msgAltSet)
+                  : undefined;
                 const strategy = payload["creativeStrategy"] as CreativeStrategy | undefined;
                 const explanation = payload["storyExplanation"] as StoryExplanation | undefined;
                 const impactReport = payload["impactReport"] as ChangeImpactReport | undefined;
@@ -161,7 +179,122 @@ export function ChatTimeline({
                       </div>
                     )}
 
-                    {strategy?.alternatives && strategy.alternatives.length > 0 && (
+                    {liveAltSet && liveAltSet.alternatives.length > 0 && (
+                      <div
+                        data-alternative-set-id={liveAltSet.id}
+                        className="rounded-xl border border-borderSubtle bg-canvas/70 p-3"
+                      >
+                        <div className="mb-2 flex items-center justify-between gap-2">
+                          <p className="font-semibold uppercase tracking-wider text-slate-300">
+                            Creative Alternatives (v{liveAltSet.baseRevision})
+                          </p>
+                          <span
+                            className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                              liveAltSet.status === "selected"
+                                ? "bg-emerald-950/70 text-emerald-300 border border-emerald-500/35"
+                                : liveAltSet.status === "expired" ||
+                                    liveAltSet.status === "dismissed" ||
+                                    (currentConceptRevision !== undefined &&
+                                      liveAltSet.baseRevision !== currentConceptRevision)
+                                  ? "bg-slate-800 text-slate-400 border border-borderSubtle"
+                                  : "bg-accent/15 text-accent border border-accent/35"
+                            }`}
+                          >
+                            {liveAltSet.status === "selected"
+                              ? "Applied"
+                              : liveAltSet.status === "expired" ||
+                                  (currentConceptRevision !== undefined &&
+                                    liveAltSet.baseRevision !== currentConceptRevision)
+                                ? "Expired"
+                                : liveAltSet.status === "dismissed"
+                                  ? "Superseded"
+                                  : "Select an Option"}
+                          </span>
+                        </div>
+                        <ul className="space-y-2">
+                          {liveAltSet.alternatives.map((alt) => {
+                            const key = `${liveAltSet.id}:${alt.id}`;
+                            const isApplyingThis = applyingAlternativeKey === key;
+                            const isSelectedThis =
+                              liveAltSet.status === "selected" &&
+                              liveAltSet.selectedAlternativeId === alt.id;
+                            const isExpiredSet =
+                              liveAltSet.status === "expired" ||
+                              liveAltSet.status === "dismissed" ||
+                              (currentConceptRevision !== undefined &&
+                                liveAltSet.baseRevision !== currentConceptRevision);
+                            const isSelectable =
+                              liveAltSet.status === "presented" &&
+                              !isExpiredSet &&
+                              !awaitingAssistant &&
+                              applyingAlternativeKey === null;
+
+                            return (
+                              <li
+                                key={alt.id}
+                                data-alternative-id={alt.id}
+                                className={`rounded-lg border p-2.5 transition ${
+                                  isSelectedThis
+                                    ? "border-emerald-500/50 bg-emerald-950/25"
+                                    : "border-borderSubtle bg-surfaceElevated/90"
+                                }`}
+                              >
+                                <div className="flex flex-wrap items-start justify-between gap-2">
+                                  <div className="min-w-0 flex-1 space-y-1">
+                                    <p className="text-xs font-semibold text-white">{alt.title}</p>
+                                    <p className="text-[11px] text-slate-300">
+                                      {alt.premise ?? alt.description}
+                                    </p>
+                                    <p className="text-[11px] text-slate-400">
+                                      {alt.narrativeDifference ?? alt.narrativeEffect}
+                                    </p>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    disabled={!isSelectable}
+                                    aria-label={`Apply option ${alt.title}`}
+                                    aria-busy={isApplyingThis || undefined}
+                                    onClick={() => {
+                                      if (onSelectAlternativeOption) {
+                                        void onSelectAlternativeOption({
+                                          alternativeSetId: liveAltSet.id,
+                                          alternativeId: alt.id,
+                                          title: alt.title,
+                                          expectedRevision: liveAltSet.baseRevision,
+                                        });
+                                      } else {
+                                        void (onSelectAlternative ?? onSelectStarter)(
+                                          `Apply alternative "${alt.title}": ${alt.description}`,
+                                        );
+                                      }
+                                    }}
+                                    className={`shrink-0 rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition ${
+                                      isSelectedThis
+                                        ? "border-emerald-500/50 bg-emerald-900/40 text-emerald-200"
+                                        : isSelectable
+                                          ? "border-accent/60 bg-accent/15 text-amber-100 hover:bg-accent/25"
+                                          : "border-borderSubtle bg-surface text-slate-400 opacity-70 cursor-not-allowed"
+                                    }`}
+                                  >
+                                    {isApplyingThis
+                                      ? "Applying..."
+                                      : isSelectedThis
+                                        ? "Applied"
+                                        : liveAltSet.status === "selected"
+                                          ? "Not Selected"
+                                          : isExpiredSet
+                                            ? "Expired"
+                                            : "Apply Option"}
+                                  </button>
+                                </div>
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      </div>
+                    )}
+
+                    {!liveAltSet && strategy?.alternatives && strategy.alternatives.length > 0 && (
                       <div className="rounded-xl border border-borderSubtle bg-canvas/60 p-2.5">
                         <p className="mb-1.5 font-semibold uppercase tracking-wider text-slate-300">
                           Explore an Alternative

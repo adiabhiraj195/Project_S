@@ -1,11 +1,22 @@
 import type {
+  ConceptNoveltyEvaluation,
   ConceptReadinessEvaluation,
   ConceptReadinessIssue,
+  ConstraintComplianceEvaluation,
   CreativeBrief,
   CreativeDecision,
+  CreativeQualityEvaluation,
+  NarrativeSustainabilityEvaluation,
   StoryConceptArtifact,
 } from "@story-engine/contracts";
 import type { CreationDecisionEntity } from "../repositories.js";
+import {
+  evaluateConceptNovelty,
+  evaluateConstraintCompliance,
+  evaluateCreativeQuality,
+  evaluateNarrativeSustainability,
+  type PriorSessionSummary,
+} from "./concept-quality.js";
 
 const PLACEHOLDER_PATTERN =
   /^(tbd|todo|unknown|unspecified|n\/a|none|placeholder|to be decided|pending|anything|\?+)$/i;
@@ -54,8 +65,15 @@ export function evaluateConceptReadiness(params: {
   brief: CreativeBrief;
   decisions?: Array<CreationDecisionEntity | CreativeDecision>;
   conceptRevision?: number;
+  priorSessionConcepts?: PriorSessionSummary[];
 }): ConceptReadinessEvaluation {
-  const { concept, brief, decisions = [], conceptRevision } = params;
+  const {
+    concept,
+    brief,
+    decisions = [],
+    conceptRevision,
+    priorSessionConcepts = [],
+  } = params;
   const blockingIssues: ConceptReadinessIssue[] = [];
   const warnings: string[] = [];
   const strengths: string[] = [];
@@ -258,6 +276,39 @@ export function evaluateConceptReadiness(params: {
     (b) => b.topic === "user_constraints" || b.reason.includes("previously rejected"),
   );
 
+  // Separate structural readiness from novelty, creative quality, constraint compliance, and sustainability.
+  const noveltyEvaluation: ConceptNoveltyEvaluation = evaluateConceptNovelty({
+    concept,
+    priorSessionConcepts,
+  });
+  const creativeQuality: CreativeQualityEvaluation = evaluateCreativeQuality({
+    concept,
+    novelty: noveltyEvaluation,
+  });
+  const narrativeSustainability: NarrativeSustainabilityEvaluation = evaluateNarrativeSustainability({
+    concept,
+    brief,
+  });
+  let constraintCompliance: ConstraintComplianceEvaluation | undefined;
+  if (
+    typeof concept.title === "string" &&
+    typeof concept.logline === "string" &&
+    typeof concept.premise === "string" &&
+    typeof concept.genre === "string" &&
+    typeof concept.tone === "string" &&
+    typeof concept.settingHook === "string" &&
+    typeof concept.protagonistHook === "string" &&
+    typeof concept.centralConflict === "string" &&
+    typeof concept.episode1Hook === "string" &&
+    concept.contentBoundaries
+  ) {
+    constraintCompliance = evaluateConstraintCompliance({
+      concept: concept as StoryConceptArtifact,
+      brief,
+      decisions,
+    });
+  }
+
   return {
     isReady,
     readinessScore,
@@ -271,6 +322,10 @@ export function evaluateConceptReadiness(params: {
         : "ask_question",
     evaluatedAt: new Date().toISOString(),
     ...(conceptRevision !== undefined ? { conceptRevision } : {}),
+    creativeQuality,
+    ...(constraintCompliance ? { constraintCompliance } : {}),
+    noveltyEvaluation,
+    narrativeSustainability,
   };
 }
 
@@ -321,6 +376,17 @@ export function mergeConceptReadinessEvaluations(
     evaluatedAt: deterministic.evaluatedAt ?? new Date().toISOString(),
     ...(deterministic.conceptRevision !== undefined
       ? { conceptRevision: deterministic.conceptRevision }
+      : {}),
+    ...(deterministic.consistencyResult ? { consistencyResult: deterministic.consistencyResult } : {}),
+    ...(deterministic.creativeQuality ? { creativeQuality: deterministic.creativeQuality } : {}),
+    ...(deterministic.constraintCompliance
+      ? { constraintCompliance: deterministic.constraintCompliance }
+      : {}),
+    ...(deterministic.noveltyEvaluation
+      ? { noveltyEvaluation: deterministic.noveltyEvaluation }
+      : {}),
+    ...(deterministic.narrativeSustainability
+      ? { narrativeSustainability: deterministic.narrativeSustainability }
       : {}),
   };
 }

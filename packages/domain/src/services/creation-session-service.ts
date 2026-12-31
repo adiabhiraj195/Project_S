@@ -19,9 +19,13 @@ import {
   universeCreationBriefArtifactSchema,
   universeCreationInputSchema,
   worldFoundationArtifactSchema,
+  type AlternativeSet,
   type ApproveCreationArtifactRequest,
   type ArcRestructureProposal,
+  type ArtifactMutationKind,
+  type ArtifactMutationRecord,
   type ArtifactPatch,
+  type ConceptConsistencyResult,
   type CreateCreationSessionRequest,
   type CreationAnalyticsEventName,
   type CreationAnalyticsSummary,
@@ -36,14 +40,19 @@ import {
   type CreationStage,
   type CreativeBrief,
   type CreativeDecision,
+  type CreativeDecisionUpdate,
+  type CreativeStrategy,
   type DecideChangePlanRequest,
   type EpisodeRoadmapArtifact,
   type PatchCreationArtifactRequest,
+  type SelectAlternativeRequest,
   type SendCreationMessageRequest,
   type SendCreationMessageResponse,
   type StoryArcPlan,
   type StoryChangePlan,
+  type StoryConceptArtifact,
   type StoryDependency,
+  type UndoCreationMutationRequest,
   type UniverseBible,
   type UniverseCreationAuthorization,
   type UniverseCreationBriefArtifact,
@@ -76,15 +85,19 @@ import { computeEpisodeImpactForArcChange, isProtectedEpisodeStatus } from "../r
 import {
   applyArtifactPatches,
   assertValidStageTransition,
+  buildBriefPatchFromConcept,
   buildDecisionUpdatesFromConcept,
   buildUniverseSummaryFromArtifacts,
   inferCreationProgressPercent,
   inferCreationStageStatusMessage,
   isStageActiveGeneration,
   mergeCreativeBrief,
+  normalizeCanonicalDecisionTopic,
+  reconcileCreativeDecisions,
   validateApprovalGate,
   validateArtifactContent,
 } from "../rules/creation-state-machine.js";
+import { validateConceptConsistency } from "../rules/concept-consistency.js";
 import { extractDeterministicStoryDependencies } from "../rules/story-dependency-graph.js";
 import {
   generateUniverseCreationBrief,
@@ -594,6 +607,11 @@ export class CreationSessionService {
 
       const latestMessage = recentMessages[recentMessages.length - 1] ?? null;
       const creativeState = session.creativeState ?? sessionCreativeStateSchema.parse({});
+      const alternativeSets = creativeState.alternativeSets ?? [];
+      const activeAlternativeSet =
+        (creativeState.activeAlternativeSetId
+          ? alternativeSets.find((item) => item.id === creativeState.activeAlternativeSetId)
+          : alternativeSets.find((item) => item.status === "presented")) ?? null;
 
       return {
         session: toCreationSessionDto(session),
@@ -619,6 +637,11 @@ export class CreationSessionService {
         changePlans: changePlans.map(toStoryChangePlanDto),
         conversationSummary: creativeState.conversationSummary ?? null,
         creatorPreferences: creativeState.creatorPreferences ?? [],
+        activeAlternativeSet,
+        alternativeSets,
+        conceptConsistency: creativeState.lastConsistencyResult ?? null,
+        discoveryAssessment: creativeState.lastDiscoveryAssessment ?? null,
+        noveltyEvaluation: creativeState.lastNoveltyEvaluation ?? null,
       };
     });
   }
@@ -730,6 +753,9 @@ export class CreationSessionService {
         role: "user",
         messageType: "text",
         content: input.content,
+        structuredPayload: input.selectedAlternative
+          ? { selectedAlternative: input.selectedAlternative }
+          : null,
         clientMessageId: input.clientMessageId ?? null,
       });
 
@@ -825,7 +851,15 @@ export class CreationSessionService {
     sessionId: string,
     artifactId: string,
     rawInput: PatchCreationArtifactRequest,
-    options?: { sourceMode?: "direct_user" | "ai_revision" },
+    options?: {
+      sourceMode?: "direct_user" | "ai_revision";
+      mutationKind?: ArtifactMutationKind;
+      targetSection?: string | null;
+      sourceMessageId?: string | null;
+      clientRequestId?: string | null;
+      supersedeProtectedDecisions?: boolean;
+      additionalDecisionUpdates?: CreativeDecisionUpdate[];
+    },
   ): Promise<{
     session: CreationSessionEntity;
     artifact: CreationArtifactEntity;
@@ -928,175 +962,77 @@ export class CreationSessionService {
 
       if (createdArtifact.artifactType === "story_concept") {
         const concept = storyConceptArtifactSchema.parse(nextContent);
+        const previousConcept = storyConceptArtifactSchema.parse(existingArtifact.content);
         nextTitle = concept.title;
         const decidedAt = new Date().toISOString();
         const changedFields = Object.keys(nextContent).filter(
           (key) => JSON.stringify(existingArtifact.content[key]) !== JSON.stringify(nextContent[key]),
         );
 
-        nextBrief = mergeCreativeBrief(session.briefSummary, {
-          workingTitle: concept.title,
-          titleHint: concept.title,
-          premise: concept.premise,
-          genre: concept.genre,
-          subgenres: concept.subgenres,
-          tone: concept.tone,
-          narrativeHook: concept.logline,
-          settingSummary: concept.settingHook,
-          protagonistConcept: concept.protagonistHook,
-          targetAudience: concept.targetAudience,
-          contentBoundaries: concept.contentBoundaries,
-          centralConflict: concept.centralConflict,
-          ...(concept.centralMystery ? { centralMystery: concept.centralMystery } : {}),
-          ...(concept.stakes ? { stakes: concept.stakes } : {}),
-          themes: concept.themes,
-          requestedFormat: concept.targetFormat,
-          requestedDurationMinutes: concept.targetDurationMinutes,
-          targetEpisodeCount: concept.targetEpisodeCount,
-          ...(sourceMode === "direct_user"
-            ? {
-                addAcceptedDecisions: [
-                  ...(changedFields.includes("title")
-                    ? [
-                        {
-                          field: "titleHint",
-                          value: concept.title,
-                          source: "user" as const,
-                          decidedAt,
-                        },
-                      ]
-                    : []),
-                  ...(changedFields.includes("premise")
-                    ? [
-                        {
-                          field: "premise",
-                          value: concept.premise.slice(0, 2000),
-                          source: "user" as const,
-                          decidedAt,
-                        },
-                      ]
-                    : []),
-                  ...(changedFields.includes("genre")
-                    ? [
-                        {
-                          field: "genre",
-                          value: concept.genre,
-                          source: "user" as const,
-                          decidedAt,
-                        },
-                      ]
-                    : []),
-                  ...(changedFields.includes("tone")
-                    ? [
-                        {
-                          field: "tone",
-                          value: concept.tone,
-                          source: "user" as const,
-                          decidedAt,
-                        },
-                      ]
-                    : []),
-                  ...(changedFields.includes("centralConflict")
-                    ? [
-                        {
-                          field: "centralConflict",
-                          value: concept.centralConflict,
-                          source: "user" as const,
-                          decidedAt,
-                        },
-                      ]
-                    : []),
-                  ...(changedFields.includes("protagonistHook")
-                    ? [
-                        {
-                          field: "protagonistConcept",
-                          value: concept.protagonistHook,
-                          source: "user" as const,
-                          decidedAt,
-                        },
-                      ]
-                    : []),
-                  ...(changedFields.includes("settingHook")
-                    ? [
-                        {
-                          field: "settingSummary",
-                          value: concept.settingHook,
-                          source: "user" as const,
-                          decidedAt,
-                        },
-                      ]
-                    : []),
-                  ...(changedFields.includes("targetAudience") && concept.targetAudience
-                    ? [
-                        {
-                          field: "targetAudience",
-                          value: concept.targetAudience,
-                          source: "user" as const,
-                          decidedAt,
-                        },
-                      ]
-                    : []),
-                  ...(changedFields.includes("targetFormat") && concept.targetFormat
-                    ? [
-                        {
-                          field: "requestedFormat",
-                          value: concept.targetFormat,
-                          source: "user" as const,
-                          decidedAt,
-                        },
-                      ]
-                    : []),
-                  ...(changedFields.includes("targetDurationMinutes") &&
-                  concept.targetDurationMinutes !== null
-                    ? [
-                        {
-                          field: "requestedDurationMinutes",
-                          value: String(concept.targetDurationMinutes),
-                          source: "user" as const,
-                          decidedAt,
-                        },
-                      ]
-                    : []),
-                  ...(changedFields.includes("targetEpisodeCount") &&
-                  concept.targetEpisodeCount !== null
-                    ? [
-                        {
-                          field: "targetEpisodeCount",
-                          value: String(concept.targetEpisodeCount),
-                          source: "user" as const,
-                          decidedAt,
-                        },
-                      ]
-                    : []),
-                  ...(changedFields.includes("contentBoundaries") &&
-                  concept.contentBoundaries.ageRating
-                    ? [
-                        {
-                          field: "ageRating",
-                          value: concept.contentBoundaries.ageRating,
-                          source: "user" as const,
-                          decidedAt,
-                        },
-                      ]
-                    : []),
-                ],
-              }
-            : {}),
-        });
-
-        if (repos.creationDecisions && changedFields.length > 0 && sourceMode === "direct_user") {
-          const decisionUpdates = buildDecisionUpdatesFromConcept({
-            concept,
-            origin: "user",
-            status: "user_established",
-            artifactRevision: createdArtifact.revision,
+        nextBrief = mergeCreativeBrief(
+          session.briefSummary,
+          buildBriefPatchFromConcept(concept, {
+            existingBrief: session.briefSummary,
+            source: sourceMode === "direct_user" ? "user" : "ai",
             changedFields,
-            rationale: changeSummary,
+            decidedAt,
+          }),
+        );
+
+        if (repos.creationDecisions && (changedFields.length > 0 || options?.additionalDecisionUpdates?.length)) {
+          const existingDecisions = await repos.creationDecisions.listBySession(session.id);
+          const conceptUpdates =
+            changedFields.length > 0
+              ? buildDecisionUpdatesFromConcept({
+                  concept,
+                  origin: sourceMode === "direct_user" ? "user" : "ai",
+                  status: sourceMode === "direct_user" ? "user_established" : "ai_proposed",
+                  artifactRevision: createdArtifact.revision,
+                  changedFields,
+                  rationale: changeSummary,
+                })
+              : [];
+          const combinedUpdates = [
+            ...conceptUpdates,
+            ...(options?.additionalDecisionUpdates ?? []),
+          ];
+          const reconciled = reconcileCreativeDecisions({
+            existingDecisions,
+            incomingUpdates: combinedUpdates,
+            ...(options?.sourceMessageId ? { sourceMessageId: options.sourceMessageId } : {}),
+            supersedeProtectedOnUserDirectedRevision:
+              options?.supersedeProtectedDecisions ?? sourceMode === "direct_user",
           });
-          if (decisionUpdates.length > 0) {
-            await repos.creationDecisions.upsertMany(session.id, decisionUpdates);
+          for (const supId of reconciled.supersededDecisionIds) {
+            await repos.creationDecisions.supersedeDecision?.(session.id, supId, null);
+          }
+          if (reconciled.updatesToApply.length > 0) {
+            await repos.creationDecisions.upsertMany(session.id, reconciled.updatesToApply);
           }
         }
+        const refreshedDecisions = repos.creationDecisions
+          ? await repos.creationDecisions.listBySession(session.id)
+          : [];
+        if (repos.storyDependencies) {
+          const latestAll = await repos.creationArtifacts.listLatestBySession(session.id);
+          const deps = extractDeterministicStoryDependencies({
+            stage: session.stage,
+            artifacts: latestAll,
+            decisions: refreshedDecisions,
+          });
+          await repos.storyDependencies.upsertMany(session.id, deps);
+        }
+
+        const consistency = validateConceptConsistency({
+          concept,
+          conceptRevision: createdArtifact.revision,
+          decisions: refreshedDecisions,
+          creatorPreferences: session.creativeState?.creatorPreferences ?? [],
+          briefSummary: nextBrief,
+          previousConcept,
+        });
+        (session as CreationSessionEntity & { __pendingConsistency?: ConceptConsistencyResult }).__pendingConsistency =
+          consistency;
       }
 
       if (createdArtifact.artifactType === "universe_creation_brief") {
@@ -1199,11 +1135,53 @@ export class CreationSessionService {
         });
       }
 
+      const currentState = session.creativeState ?? sessionCreativeStateSchema.parse({});
+      const pendingConsistency = (
+        session as CreationSessionEntity & { __pendingConsistency?: ConceptConsistencyResult }
+      ).__pendingConsistency;
+      const nowIso = new Date().toISOString();
+      const updatedAlternativeSets =
+        createdArtifact.artifactType === "story_concept"
+          ? (currentState.alternativeSets ?? []).map((set) =>
+              set.status === "presented"
+                ? { ...set, status: "expired" as const, updatedAt: nowIso }
+                : set,
+            )
+          : currentState.alternativeSets;
+      const mutationRecord: ArtifactMutationRecord = {
+        artifactId: createdArtifact.id,
+        artifactType: createdArtifact.artifactType,
+        revision: createdArtifact.revision,
+        previousArtifactId: existingArtifact.id,
+        previousRevision: existingArtifact.revision,
+        mutationKind:
+          options?.mutationKind ?? (sourceMode === "direct_user" ? "direct_user" : "ai_revision"),
+        reversible: true,
+        targetSection: options?.targetSection ?? null,
+        previousBriefSummary: session.briefSummary,
+        changeSummary,
+        sourceMessageId: options?.sourceMessageId ?? null,
+        clientRequestId: options?.clientRequestId ?? null,
+        createdAt: nowIso,
+      };
+      const nextMutationHistory = [...(currentState.mutationHistory ?? []), mutationRecord].slice(-40);
+
       const nextCreativeState = sessionCreativeStateSchema.parse({
-        ...(session.creativeState ?? {}),
+        ...currentState,
         ...(createdArtifact.artifactType === "universe_creation_brief"
           ? { activeUniverseBriefRevision: createdArtifact.revision }
           : {}),
+        ...(pendingConsistency !== undefined ? { lastConsistencyResult: pendingConsistency } : {}),
+        ...(updatedAlternativeSets !== undefined
+          ? {
+              alternativeSets: updatedAlternativeSets,
+              activeAlternativeSetId:
+                createdArtifact.artifactType === "story_concept"
+                  ? null
+                  : currentState.activeAlternativeSetId,
+            }
+          : {}),
+        mutationHistory: nextMutationHistory,
       });
 
       session = await repos.creationSessions.update(
@@ -1302,7 +1280,18 @@ export class CreationSessionService {
         rationale: comment?.trim() || "Approved with Story Concept",
       });
       if (repos.creationDecisions && approvedConceptDecisions.length > 0) {
-        await repos.creationDecisions.upsertMany(session.id, approvedConceptDecisions);
+        const reconciledApproved = reconcileCreativeDecisions({
+          existingDecisions,
+          incomingUpdates: approvedConceptDecisions,
+          ...(inReplyToMessageId ? { sourceMessageId: inReplyToMessageId } : {}),
+          supersedeProtectedOnUserDirectedRevision: true,
+        });
+        for (const supId of reconciledApproved.supersededDecisionIds) {
+          await repos.creationDecisions.supersedeDecision?.(session.id, supId, null);
+        }
+        if (reconciledApproved.updatesToApply.length > 0) {
+          await repos.creationDecisions.upsertMany(session.id, reconciledApproved.updatesToApply);
+        }
       }
 
       const allDecisions = repos.creationDecisions
@@ -1360,10 +1349,31 @@ export class CreationSessionService {
         briefArtifact.id,
       );
 
+      const conceptDecisionsForBrief = repos.creationDecisions
+        ? await repos.creationDecisions.listBySession(session.id)
+        : existingDecisions;
+      const approvalConsistency = validateConceptConsistency({
+        concept,
+        conceptRevision: conceptArtifact.revision,
+        decisions: conceptDecisionsForBrief,
+        creatorPreferences: session.creativeState?.creatorPreferences ?? [],
+        briefSummary: session.briefSummary,
+      });
+
+      const currentCreativeState = session.creativeState ?? sessionCreativeStateSchema.parse({});
+      const expiredSets = (currentCreativeState.alternativeSets ?? []).map((set) =>
+        set.status === "presented"
+          ? { ...set, status: "expired" as const, updatedAt: new Date().toISOString() }
+          : set,
+      );
+
       const nextCreativeState = sessionCreativeStateSchema.parse({
-        ...(session.creativeState ?? {}),
+        ...currentCreativeState,
         approvedConceptRevision: conceptArtifact.revision,
         activeUniverseBriefRevision: briefArtifact.revision,
+        lastConsistencyResult: approvalConsistency,
+        alternativeSets: expiredSets,
+        activeAlternativeSetId: null,
       });
 
       const updatedSession = await repos.creationSessions.update(
@@ -2781,6 +2791,811 @@ export class CreationSessionService {
       return {
         plan: toStoryChangePlanDto(executedPlan),
         updatedArtifacts,
+      };
+    });
+  }
+
+  async saveAlternativeSet(params: {
+    userId: string;
+    sessionId: string;
+    alternativeSet: AlternativeSet;
+    strategy?: CreativeStrategy | null;
+    markPriorPresentedDismissed?: boolean;
+  }): Promise<{
+    session: CreationSessionEntity;
+    alternativeSet: AlternativeSet;
+  }> {
+    const {
+      userId,
+      sessionId,
+      alternativeSet,
+      strategy,
+      markPriorPresentedDismissed = true,
+    } = params;
+    if (alternativeSet.alternatives.length === 0) {
+      throw new ValidationError("Cannot persist an empty alternative exploration set.");
+    }
+
+    return this.uow.runInTransaction(async (repos) => {
+      const session = await this.requireOwnedSession(repos, userId, sessionId);
+      if (session.status === "archived" || session.status === "paused") {
+        throw new ConflictError("Resume or activate the session before exploring alternatives.");
+      }
+
+      const activeArtifact = session.activeArtifactId
+        ? await repos.creationArtifacts.findById(session.activeArtifactId)
+        : await repos.creationArtifacts.findLatestByType(session.id, "story_concept");
+      if (!activeArtifact) {
+        throw new ConflictError("Active concept artifact is required before saving alternatives.");
+      }
+      if (
+        alternativeSet.baseArtifactId !== activeArtifact.id ||
+        alternativeSet.baseRevision !== activeArtifact.revision
+      ) {
+        throw new ConflictError(
+          `Alternative exploration base revision is stale (expected ${activeArtifact.revision}, received ${alternativeSet.baseRevision}).`,
+          "STALE_VERSION",
+        );
+      }
+
+      const nowIso = new Date().toISOString();
+      const currentState = session.creativeState ?? sessionCreativeStateSchema.parse({});
+      const existingSets = (currentState.alternativeSets ?? []).map((existing) => {
+        if (existing.status === "presented" && markPriorPresentedDismissed) {
+          return {
+            ...existing,
+            status:
+              existing.baseRevision !== activeArtifact.revision
+                ? ("expired" as const)
+                : ("dismissed" as const),
+            updatedAt: nowIso,
+          };
+        }
+        return existing;
+      });
+
+      const persistedSet: AlternativeSet = {
+        ...alternativeSet,
+        sessionId: session.id,
+        status: "presented",
+        updatedAt: nowIso,
+      };
+
+      const nextState = sessionCreativeStateSchema.parse({
+        ...currentState,
+        ...(strategy !== undefined ? { lastStrategy: strategy } : {}),
+        alternativeSets: [...existingSets, persistedSet].slice(-12),
+        activeAlternativeSetId: persistedSet.id,
+      });
+
+      const updatedSession = await repos.creationSessions.update(
+        session.id,
+        { creativeState: nextState },
+        session.version,
+      );
+
+      return {
+        session: updatedSession,
+        alternativeSet: persistedSet,
+      };
+    });
+  }
+
+  async resolveAlternativeSelection(params: {
+    userId: string;
+    sessionId: string;
+    request: SelectAlternativeRequest;
+  }): Promise<{
+    session: CreationSessionEntity;
+    activeArtifact: CreationArtifactEntity;
+    alternativeSet: AlternativeSet;
+    alternative: AlternativeSet["alternatives"][number];
+  }> {
+    const { userId, sessionId, request } = params;
+    return this.uow.runInTransaction(async (repos) => {
+      const session = await this.requireOwnedSession(repos, userId, sessionId);
+      if (session.status === "archived" || session.status === "paused") {
+        throw new ConflictError("Resume or activate the session before applying an alternative.");
+      }
+
+      const activeArtifact =
+        (session.activeArtifactId
+          ? await repos.creationArtifacts.findById(session.activeArtifactId)
+          : null) ?? (await repos.creationArtifacts.findLatestByType(session.id, "story_concept"));
+      if (!activeArtifact || activeArtifact.status === "superseded") {
+        throw new NotFoundError("Active Story Concept artifact not found.");
+      }
+      if (
+        request.expectedRevision !== undefined &&
+        activeArtifact.revision !== request.expectedRevision
+      ) {
+        throw new ConflictError(
+          `Artifact revision is stale (expected ${request.expectedRevision}, actual ${activeArtifact.revision}).`,
+          "STALE_VERSION",
+        );
+      }
+
+      const currentState = session.creativeState ?? sessionCreativeStateSchema.parse({});
+      const sets = currentState.alternativeSets ?? [];
+      const set = sets.find((item) => item.id === request.alternativeSetId);
+      if (!set || set.sessionId !== session.id) {
+        throw new NotFoundError("Alternative exploration set was not found for this session.");
+      }
+      if (set.status === "selected") {
+        throw new ConflictError(
+          "An option from this alternative exploration has already been applied.",
+          "CONFLICT",
+        );
+      }
+      if (set.status === "dismissed") {
+        throw new ConflictError(
+          "This alternative set was replaced by a newer exploration.",
+          "STALE_VERSION",
+        );
+      }
+      if (
+        set.status === "expired" ||
+        set.baseArtifactId !== activeArtifact.id ||
+        set.baseRevision !== activeArtifact.revision
+      ) {
+        throw new ConflictError(
+          "These alternatives were generated for an earlier concept revision and are now expired.",
+          "STALE_VERSION",
+        );
+      }
+
+      const alternative = set.alternatives.find((alt) => alt.id === request.alternativeId);
+      if (!alternative) {
+        throw new NotFoundError("Selected alternative option does not exist in this set.");
+      }
+
+      return {
+        session,
+        activeArtifact,
+        alternativeSet: set,
+        alternative,
+      };
+    });
+  }
+
+  async commitAppliedAlternativeConcept(params: {
+    userId: string;
+    sessionId: string;
+    alternativeSetId: string;
+    alternativeId: string;
+    baseArtifactId: string;
+    baseRevision: number;
+    nextConceptContent: StoryConceptArtifact;
+    changeSummary: string;
+    sourceMessageId?: string | null;
+    clientRequestId?: string | null;
+    extraDecisionUpdates?: CreativeDecisionUpdate[];
+  }): Promise<{
+    session: CreationSessionEntity;
+    artifact: CreationArtifactEntity;
+    previousArtifact: CreationArtifactEntity;
+    alternativeSet: AlternativeSet;
+    consistencyResult: ConceptConsistencyResult;
+    decisions: CreationDecisionEntity[];
+  }> {
+    const {
+      userId,
+      sessionId,
+      alternativeSetId,
+      alternativeId,
+      baseArtifactId,
+      baseRevision,
+      nextConceptContent,
+      changeSummary,
+      sourceMessageId,
+      clientRequestId,
+      extraDecisionUpdates = [],
+    } = params;
+
+    return this.uow.runInTransaction(async (repos) => {
+      const session = await this.requireOwnedSession(repos, userId, sessionId);
+      if (session.status === "archived" || session.status === "paused") {
+        throw new ConflictError("Resume or activate the session before applying an alternative.");
+      }
+
+      const activeArtifact =
+        (session.activeArtifactId
+          ? await repos.creationArtifacts.findById(session.activeArtifactId)
+          : null) ?? (await repos.creationArtifacts.findLatestByType(session.id, "story_concept"));
+      if (
+        !activeArtifact ||
+        activeArtifact.id !== baseArtifactId ||
+        activeArtifact.revision !== baseRevision ||
+        activeArtifact.status === "superseded"
+      ) {
+        throw new ConflictError(
+          "The concept changed before this alternative could be applied.",
+          "STALE_VERSION",
+        );
+      }
+
+      const currentState = session.creativeState ?? sessionCreativeStateSchema.parse({});
+      const sets = currentState.alternativeSets ?? [];
+      const targetSet = sets.find((item) => item.id === alternativeSetId);
+      if (!targetSet || targetSet.sessionId !== session.id) {
+        throw new NotFoundError("Alternative exploration set not found.");
+      }
+      if (targetSet.status === "selected") {
+        throw new ConflictError(
+          "This alternative set has already been applied.",
+          "CONFLICT",
+        );
+      }
+      if (
+        targetSet.status !== "presented" ||
+        targetSet.baseArtifactId !== activeArtifact.id ||
+        targetSet.baseRevision !== activeArtifact.revision
+      ) {
+        throw new ConflictError(
+          "These alternatives are no longer current for the active concept revision.",
+          "STALE_VERSION",
+        );
+      }
+      const chosenAlt = targetSet.alternatives.find((alt) => alt.id === alternativeId);
+      if (!chosenAlt) {
+        throw new NotFoundError("Selected alternative option not found.");
+      }
+
+      const validatedConcept = storyConceptArtifactSchema.parse(nextConceptContent);
+      const previousConcept = storyConceptArtifactSchema.parse(activeArtifact.content);
+      const createdArtifact = await repos.creationArtifacts.createRevision({
+        sessionId: session.id,
+        artifactType: "story_concept",
+        status: "in_review",
+        source: activeArtifact.source === "user" ? "mixed" : "ai",
+        title: validatedConcept.title,
+        content: validatedConcept,
+        changeSummary,
+        linkedEntityType: activeArtifact.linkedEntityType,
+        linkedEntityId: activeArtifact.linkedEntityId,
+      });
+      await repos.creationArtifacts.markPreviousSuperseded(
+        session.id,
+        "story_concept",
+        createdArtifact.id,
+      );
+
+      const changedFields = Object.keys(validatedConcept).filter(
+        (key) =>
+          JSON.stringify(activeArtifact.content[key]) !==
+          JSON.stringify((validatedConcept as Record<string, unknown>)[key]),
+      );
+      const nowIso = new Date().toISOString();
+      const nextBrief = mergeCreativeBrief(
+        session.briefSummary,
+        buildBriefPatchFromConcept(validatedConcept, {
+          existingBrief: session.briefSummary,
+          source: "mixed",
+          changedFields,
+          decidedAt: nowIso,
+        }),
+      );
+
+      const existingDecisions = repos.creationDecisions
+        ? await repos.creationDecisions.listBySession(session.id)
+        : [];
+      const conceptDecisions = buildDecisionUpdatesFromConcept({
+        concept: validatedConcept,
+        origin: "ai",
+        status: "ai_proposed",
+        artifactRevision: createdArtifact.revision,
+        ...(changedFields.length > 0 ? { changedFields } : {}),
+        rationale: `Applied selected alternative '${chosenAlt.title}': ${changeSummary}`,
+      });
+      const reconciled = reconcileCreativeDecisions({
+        existingDecisions,
+        incomingUpdates: [...conceptDecisions, ...extraDecisionUpdates],
+        ...(sourceMessageId ? { sourceMessageId } : {}),
+        supersedeProtectedOnUserDirectedRevision: true,
+      });
+      if (repos.creationDecisions) {
+        for (const supId of reconciled.supersededDecisionIds) {
+          await repos.creationDecisions.supersedeDecision?.(session.id, supId, null);
+        }
+        if (reconciled.updatesToApply.length > 0) {
+          await repos.creationDecisions.upsertMany(session.id, reconciled.updatesToApply);
+        }
+      }
+
+      const allDecisions = repos.creationDecisions
+        ? await repos.creationDecisions.listBySession(session.id)
+        : existingDecisions;
+      if (repos.storyDependencies) {
+        const latestAll = await repos.creationArtifacts.listLatestBySession(session.id);
+        const deps = extractDeterministicStoryDependencies({
+          stage: session.stage,
+          artifacts: latestAll,
+          decisions: allDecisions,
+        });
+        await repos.storyDependencies.upsertMany(session.id, deps);
+      }
+
+      const consistencyResult = validateConceptConsistency({
+        concept: validatedConcept,
+        conceptRevision: createdArtifact.revision,
+        decisions: allDecisions,
+        creatorPreferences: currentState.creatorPreferences ?? [],
+        briefSummary: nextBrief,
+        previousConcept,
+        nowIso,
+      });
+
+      const updatedSet: AlternativeSet = {
+        ...targetSet,
+        status: "selected",
+        selectedAlternativeId: chosenAlt.id,
+        appliedRevision: createdArtifact.revision,
+        updatedAt: nowIso,
+      };
+      const updatedSets = sets.map((item) => {
+        if (item.id === targetSet.id) {
+          return updatedSet;
+        }
+        if (item.status === "presented") {
+          return { ...item, status: "expired" as const, updatedAt: nowIso };
+        }
+        return item;
+      });
+
+      const mutationRecord: ArtifactMutationRecord = {
+        artifactId: createdArtifact.id,
+        artifactType: "story_concept",
+        revision: createdArtifact.revision,
+        previousArtifactId: activeArtifact.id,
+        previousRevision: activeArtifact.revision,
+        mutationKind: "apply_alternative",
+        reversible: true,
+        targetSection: targetSet.targetSection ?? null,
+        previousBriefSummary: session.briefSummary,
+        changeSummary,
+        sourceMessageId: sourceMessageId ?? null,
+        clientRequestId: clientRequestId ?? null,
+        createdAt: nowIso,
+      };
+
+      const nextState = sessionCreativeStateSchema.parse({
+        ...currentState,
+        alternativeSets: updatedSets,
+        activeAlternativeSetId: null,
+        lastConsistencyResult: consistencyResult,
+        mutationHistory: [...(currentState.mutationHistory ?? []), mutationRecord].slice(-40),
+      });
+
+      const updatedSession = await repos.creationSessions.update(
+        session.id,
+        {
+          title: validatedConcept.title,
+          briefSummary: nextBrief,
+          creativeState: nextState,
+          activeArtifactId: createdArtifact.id,
+        },
+        session.version,
+      );
+
+      await repos.creationAnalytics.record({
+        sessionId: session.id,
+        userId,
+        eventName: "revision_requested",
+        stage: updatedSession.stage,
+        artifactType: "story_concept",
+        metadata: {
+          mode: "apply_alternative",
+          alternativeSetId,
+          alternativeId,
+          fromRevision: activeArtifact.revision,
+          toRevision: createdArtifact.revision,
+        },
+      });
+
+      return {
+        session: updatedSession,
+        artifact: createdArtifact,
+        previousArtifact: activeArtifact,
+        alternativeSet: updatedSet,
+        consistencyResult,
+        decisions: allDecisions,
+      };
+    });
+  }
+
+  async undoLastArtifactMutation(params: {
+    userId: string;
+    sessionId: string;
+    request?: UndoCreationMutationRequest;
+    sourceMessageId?: string | null;
+  }): Promise<{
+    undone: boolean;
+    idempotentReplay?: boolean;
+    reason?: "nothing_to_undo" | "requires_confirmation" | "unsupported_stage";
+    session: CreationSessionEntity;
+    currentArtifact: CreationArtifactEntity | null;
+    restoredArtifact?: CreationArtifactEntity;
+    revertedRevision?: number;
+    targetRevision?: number;
+    consistencyResult?: ConceptConsistencyResult | null;
+  }> {
+    const { userId, sessionId, request, sourceMessageId } = params;
+    return this.uow.runInTransaction(async (repos) => {
+      const session = await this.requireOwnedSession(repos, userId, sessionId);
+      if (session.status === "archived" || session.status === "paused") {
+        throw new ConflictError("Resume or activate the session before undoing changes.");
+      }
+
+      const currentState = session.creativeState ?? sessionCreativeStateSchema.parse({});
+      const history = currentState.mutationHistory ?? [];
+      const clientRequestId = request?.clientMessageId ?? null;
+
+      if (clientRequestId) {
+        const priorUndoRecord = history.find(
+          (record) =>
+            record.mutationKind === "undo" && record.clientRequestId === clientRequestId,
+        );
+        if (priorUndoRecord) {
+          const existingRestored = await repos.creationArtifacts.findById(priorUndoRecord.artifactId);
+          return {
+            undone: true,
+            idempotentReplay: true,
+            session,
+            currentArtifact: existingRestored,
+            ...(existingRestored ? { restoredArtifact: existingRestored } : {}),
+            ...(priorUndoRecord.previousRevision !== null
+              ? { revertedRevision: priorUndoRecord.previousRevision }
+              : {}),
+            ...(priorUndoRecord.restoresRevision !== undefined &&
+            priorUndoRecord.restoresRevision !== null
+              ? { targetRevision: priorUndoRecord.restoresRevision }
+              : {}),
+            consistencyResult: currentState.lastConsistencyResult ?? null,
+          };
+        }
+      }
+
+      const allArtifacts = await repos.creationArtifacts.listBySession(session.id);
+      const activeArtifact =
+        (session.activeArtifactId
+          ? allArtifacts.find((item) => item.id === session.activeArtifactId)
+          : null) ??
+        allArtifacts.find((item) => item.status !== "superseded") ??
+        allArtifacts[0] ??
+        null;
+
+      if (!activeArtifact) {
+        return {
+          undone: false,
+          reason: "nothing_to_undo",
+          session,
+          currentArtifact: null,
+        };
+      }
+
+      if (
+        request?.expectedRevision !== undefined &&
+        activeArtifact.revision !== request.expectedRevision
+      ) {
+        throw new ConflictError(
+          `Artifact revision is stale (expected ${request.expectedRevision}, actual ${activeArtifact.revision}).`,
+          "STALE_VERSION",
+        );
+      }
+
+      const targetType = activeArtifact.artifactType;
+      const typeRevisionsDesc = allArtifacts
+        .filter((item) => item.artifactType === targetType)
+        .sort((a, b) => b.revision - a.revision);
+
+      // Approval / downstream protection guard
+      const hasDownstreamArtifacts =
+        targetType === "story_concept" &&
+        allArtifacts.some(
+          (item) =>
+            item.artifactType !== "story_concept" && item.status !== "superseded",
+        );
+      const isApprovedProtected =
+        activeArtifact.status === "approved" ||
+        (targetType === "story_concept" &&
+          (currentState.approvedConceptRevision === activeArtifact.revision ||
+            hasDownstreamArtifacts));
+
+      if (isApprovedProtected && !request?.confirmApprovedOverride) {
+        return {
+          undone: false,
+          reason: "requires_confirmation",
+          session,
+          currentArtifact: activeArtifact,
+        };
+      }
+
+      const historyByRevision = new Map<number, ArtifactMutationRecord>();
+      for (const rec of history) {
+        if (rec.artifactType === targetType) {
+          historyByRevision.set(rec.revision, rec);
+        }
+      }
+
+      // Walk through any already-completed undo revisions to find the effective revision on the active timeline
+      let effectiveRevision = activeArtifact.revision;
+      const visited = new Set<number>();
+      while (!visited.has(effectiveRevision)) {
+        visited.add(effectiveRevision);
+        const rec = historyByRevision.get(effectiveRevision);
+        if (rec && rec.mutationKind === "undo" && rec.restoresRevision) {
+          effectiveRevision = rec.restoresRevision;
+        } else {
+          break;
+        }
+      }
+
+      const effectiveRecord = historyByRevision.get(effectiveRevision);
+      let targetArtifact: CreationArtifactEntity | undefined;
+      if (effectiveRecord?.previousRevision) {
+        targetArtifact = typeRevisionsDesc.find(
+          (item) => item.revision === effectiveRecord.previousRevision,
+        );
+      }
+      if (!targetArtifact) {
+        targetArtifact = typeRevisionsDesc.find((item) => {
+          if (item.revision >= effectiveRevision) return false;
+          const itemRec = historyByRevision.get(item.revision);
+          if (itemRec?.mutationKind === "undo") return false;
+          if (itemRec?.undoneByRevision) return false;
+          return true;
+        });
+      }
+
+      if (!targetArtifact) {
+        return {
+          undone: false,
+          reason: "nothing_to_undo",
+          session,
+          currentArtifact: activeArtifact,
+        };
+      }
+
+      // Protect user_approved individual decisions unless confirmApprovedOverride is explicitly set
+      const existingDecisions = repos.creationDecisions
+        ? await repos.creationDecisions.listBySession(session.id)
+        : [];
+      if (
+        !request?.confirmApprovedOverride &&
+        targetType === "story_concept" &&
+        existingDecisions.some((d) => {
+          if (d.status !== "user_approved") return false;
+          const topic = normalizeCanonicalDecisionTopic(d.topic);
+          const targetObj = targetArtifact.content;
+          const mappedField =
+            topic === "genre"
+              ? targetObj.genre
+              : topic === "tone"
+                ? targetObj.tone
+                : topic === "protagonist"
+                  ? targetObj.protagonistHook
+                  : topic === "central_conflict"
+                    ? targetObj.centralConflict
+                    : undefined;
+          return (
+            typeof mappedField === "string" &&
+            mappedField.trim().toLowerCase() !== d.value.trim().toLowerCase()
+          );
+        })
+      ) {
+        return {
+          undone: false,
+          reason: "requires_confirmation",
+          session,
+          currentArtifact: activeArtifact,
+        };
+      }
+
+      const nowIso = new Date().toISOString();
+      const restoredArtifact = await repos.creationArtifacts.createRevision({
+        sessionId: session.id,
+        artifactType: targetType,
+        status: "in_review",
+        source: targetArtifact.source,
+        title: targetArtifact.title,
+        content: structuredClone(targetArtifact.content),
+        changeSummary: `Undid revision ${activeArtifact.revision} and restored revision ${targetArtifact.revision}.`,
+        linkedEntityType: targetArtifact.linkedEntityType,
+        linkedEntityId: targetArtifact.linkedEntityId,
+      });
+
+      await repos.creationArtifacts.markPreviousSuperseded(
+        session.id,
+        targetType,
+        restoredArtifact.id,
+      );
+
+      let nextBrief = session.briefSummary;
+      let nextTitle = session.title;
+      let consistencyResult: ConceptConsistencyResult | null = null;
+
+      if (targetType === "story_concept") {
+        const restoredConcept = storyConceptArtifactSchema.parse(restoredArtifact.content);
+        const currentConcept = storyConceptArtifactSchema.parse(activeArtifact.content);
+        nextTitle = restoredConcept.title;
+
+        const baseBrief = effectiveRecord?.previousBriefSummary
+          ? creativeBriefSchema.parse(effectiveRecord.previousBriefSummary)
+          : session.briefSummary;
+        nextBrief = mergeCreativeBrief(
+          baseBrief,
+          buildBriefPatchFromConcept(restoredConcept, {
+            existingBrief: baseBrief,
+            source: restoredArtifact.source === "user" ? "user" : "mixed",
+            decidedAt: nowIso,
+          }),
+        );
+
+        const decisionOrigin = restoredArtifact.source === "user" ? "user" : "ai";
+        const decisionStatus =
+          restoredArtifact.source === "user" ? "user_established" : "ai_proposed";
+        const restoredDecisions = buildDecisionUpdatesFromConcept({
+          concept: restoredConcept,
+          origin: decisionOrigin,
+          status: decisionStatus,
+          artifactRevision: restoredArtifact.revision,
+          rationale: `Restored from revision ${targetArtifact.revision} via undo`,
+        });
+        const restoredTopics = new Set(
+          restoredDecisions.map((d) => normalizeCanonicalDecisionTopic(d.topic)),
+        );
+        const reconciled = reconcileCreativeDecisions({
+          existingDecisions,
+          incomingUpdates: restoredDecisions,
+          ...(sourceMessageId ? { sourceMessageId } : {}),
+          supersedeProtectedOnUserDirectedRevision: true,
+        });
+        const extraSupersedeIds: string[] = [];
+        for (const dec of existingDecisions) {
+          if (dec.status === "superseded" || dec.status === "user_rejected") continue;
+          const topic = normalizeCanonicalDecisionTopic(dec.topic);
+          if (
+            !restoredTopics.has(topic) &&
+            (dec.artifactRevision === activeArtifact.revision ||
+              (topic === "central_mystery" && !restoredConcept.centralMystery && currentConcept.centralMystery) ||
+              (topic === "stakes" && !restoredConcept.stakes && currentConcept.stakes))
+          ) {
+            extraSupersedeIds.push(dec.id);
+          }
+        }
+
+        if (repos.creationDecisions) {
+          for (const supId of Array.from(
+            new Set([...reconciled.supersededDecisionIds, ...extraSupersedeIds]),
+          )) {
+            await repos.creationDecisions.supersedeDecision?.(session.id, supId, null);
+          }
+          if (reconciled.updatesToApply.length > 0) {
+            await repos.creationDecisions.upsertMany(session.id, reconciled.updatesToApply);
+          }
+        }
+
+        const refreshedDecisions = repos.creationDecisions
+          ? await repos.creationDecisions.listBySession(session.id)
+          : existingDecisions;
+        if (repos.storyDependencies) {
+          const latestAll = await repos.creationArtifacts.listLatestBySession(session.id);
+          const deps = extractDeterministicStoryDependencies({
+            stage: session.stage,
+            artifacts: latestAll,
+            decisions: refreshedDecisions,
+          });
+          await repos.storyDependencies.upsertMany(session.id, deps);
+        }
+
+        consistencyResult = validateConceptConsistency({
+          concept: restoredConcept,
+          conceptRevision: restoredArtifact.revision,
+          decisions: refreshedDecisions,
+          creatorPreferences: currentState.creatorPreferences ?? [],
+          briefSummary: nextBrief,
+          previousConcept: currentConcept,
+          nowIso,
+        });
+      } else {
+        const refreshedDecisions = repos.creationDecisions
+          ? await repos.creationDecisions.listBySession(session.id)
+          : existingDecisions;
+        if (repos.storyDependencies) {
+          const latestAll = await repos.creationArtifacts.listLatestBySession(session.id);
+          const deps = extractDeterministicStoryDependencies({
+            stage: session.stage,
+            artifacts: latestAll,
+            decisions: refreshedDecisions,
+          });
+          await repos.storyDependencies.upsertMany(session.id, deps);
+        }
+      }
+
+      const updatedHistory = history.map((rec) =>
+        rec.artifactType === targetType && rec.revision === effectiveRevision
+          ? { ...rec, undoneByRevision: restoredArtifact.revision }
+          : rec,
+      );
+      const undoRecord: ArtifactMutationRecord = {
+        artifactId: restoredArtifact.id,
+        artifactType: targetType,
+        revision: restoredArtifact.revision,
+        previousArtifactId: activeArtifact.id,
+        previousRevision: activeArtifact.revision,
+        mutationKind: "undo",
+        reversible: true,
+        restoresRevision: targetArtifact.revision,
+        previousBriefSummary: session.briefSummary,
+        changeSummary: restoredArtifact.changeSummary ?? null,
+        sourceMessageId: sourceMessageId ?? null,
+        clientRequestId,
+        createdAt: nowIso,
+      };
+
+      const expiredSets =
+        targetType === "story_concept"
+          ? (currentState.alternativeSets ?? []).map((set) =>
+              set.status === "presented"
+                ? { ...set, status: "expired" as const, updatedAt: nowIso }
+                : set,
+            )
+          : currentState.alternativeSets;
+
+      const nextState = sessionCreativeStateSchema.parse({
+        ...currentState,
+        ...(targetType === "story_concept"
+          ? {
+              approvedConceptRevision: null,
+              lastConsistencyResult: consistencyResult,
+              alternativeSets: expiredSets,
+              activeAlternativeSetId: null,
+            }
+          : {}),
+        mutationHistory: [...updatedHistory, undoRecord].slice(-40),
+      });
+
+      const nextStage =
+        targetType === "story_concept" &&
+        (session.stage === "concept_approval" ||
+          session.stage === "universe_creation_confirmation")
+          ? "concept_review"
+          : session.stage;
+
+      const updatedSession = await repos.creationSessions.update(
+        session.id,
+        {
+          title: nextTitle,
+          stage: nextStage,
+          briefSummary: nextBrief,
+          creativeState: nextState,
+          activeArtifactId: restoredArtifact.id,
+        },
+        session.version,
+      );
+
+      await repos.creationAnalytics.record({
+        sessionId: session.id,
+        userId,
+        eventName: "revision_requested",
+        stage: updatedSession.stage,
+        artifactType: targetType,
+        metadata: {
+          mode: "undo",
+          revertedRevision: activeArtifact.revision,
+          restoredRevision: targetArtifact.revision,
+          newRevision: restoredArtifact.revision,
+        },
+      });
+
+      return {
+        undone: true,
+        session: updatedSession,
+        currentArtifact: restoredArtifact,
+        restoredArtifact,
+        revertedRevision: activeArtifact.revision,
+        targetRevision: targetArtifact.revision,
+        consistencyResult,
       };
     });
   }

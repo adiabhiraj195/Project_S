@@ -22,7 +22,9 @@ import type {
   ReviewActionRequest,
   ReviewEpisodeVersionRequest,
   ReviseCreationArtifactRequest,
+  SelectAlternativeRequest,
   SendCreationMessageRequest,
+  UndoCreationMutationRequest,
   UniverseCreationInput,
   UpdateCharacterRequest,
   UpdateEpisodeDraftRequest,
@@ -952,6 +954,45 @@ export class StoryEngineApiClient {
       `/creation-sessions/${sessionId}/pause`,
       { method: "POST", body: {} },
     );
+    return res.data;
+  }
+
+  async selectAlternative(
+    sessionId: string,
+    input: SelectAlternativeRequest,
+  ): Promise<SendCreationMessageResponse> {
+    const res = await this.request<SendCreationMessageResponse>(
+      `/creation-sessions/${sessionId}/alternatives/select`,
+      {
+        method: "POST",
+        body: input,
+      },
+    );
+    return res.data;
+  }
+
+  async undoCreationMutation(
+    sessionId: string,
+    input?: UndoCreationMutationRequest,
+  ): Promise<{
+    undone: boolean;
+    idempotentReplay: boolean;
+    session: CreationSessionDto;
+    restoredArtifact: CreationArtifactDto | null;
+    revertedRevision: number | null;
+    targetRevision: number | null;
+  }> {
+    const res = await this.request<{
+      undone: boolean;
+      idempotentReplay: boolean;
+      session: CreationSessionDto;
+      restoredArtifact: CreationArtifactDto | null;
+      revertedRevision: number | null;
+      targetRevision: number | null;
+    }>(`/creation-sessions/${sessionId}/undo`, {
+      method: "POST",
+      body: input ?? {},
+    });
     return res.data;
   }
 

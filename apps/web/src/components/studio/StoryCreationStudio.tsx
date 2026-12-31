@@ -59,6 +59,7 @@ export function StoryCreationStudio({ sessionId }: { sessionId: string }) {
   const [sending, setSending] = useState(false);
   const [busyAction, setBusyAction] = useState(false);
   const [awaitingAssistant, setAwaitingAssistant] = useState(false);
+  const [applyingAlternativeKey, setApplyingAlternativeKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [mobileArtifactOpen, setMobileArtifactOpen] = useState(false);
 
@@ -90,6 +91,7 @@ export function StoryCreationStudio({ sessionId }: { sessionId: string }) {
         const latestMsg = next.recentMessages[next.recentMessages.length - 1];
         if (!latestMsg) return false;
         if (latestMsg.role === "assistant" || latestMsg.role === "system") {
+          setApplyingAlternativeKey(null);
           return false;
         }
         return prev;
@@ -331,6 +333,67 @@ export function StoryCreationStudio({ sessionId }: { sessionId: string }) {
     }
   };
 
+  const handleSelectAlternativeOption = async (params: {
+    alternativeSetId: string;
+    alternativeId: string;
+    title: string;
+    expectedRevision: number;
+  }) => {
+    const key = `${params.alternativeSetId}:${params.alternativeId}`;
+    setApplyingAlternativeKey(key);
+    setError(null);
+    try {
+      const clientMessageId =
+        typeof crypto !== "undefined" && "randomUUID" in crypto
+          ? crypto.randomUUID()
+          : `alt-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      const res = await apiClient.selectAlternative(sessionId, {
+        alternativeSetId: params.alternativeSetId,
+        alternativeId: params.alternativeId,
+        expectedRevision: params.expectedRevision,
+        clientMessageId,
+      });
+      if (res.jobEnqueued) {
+        setAwaitingAssistant(true);
+      } else {
+        setApplyingAlternativeKey(null);
+      }
+      await refreshDetail();
+    } catch (err) {
+      setApplyingAlternativeKey(null);
+      setAwaitingAssistant(false);
+      setError(
+        err instanceof ApiClientError ? err.message : "Could not apply this alternative option.",
+      );
+      await refreshDetail();
+    }
+  };
+
+  const handleUndoLastRevision = async () => {
+    setBusyAction(true);
+    setError(null);
+    try {
+      const clientMessageId =
+        typeof crypto !== "undefined" && "randomUUID" in crypto
+          ? crypto.randomUUID()
+          : `undo-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      const res = await apiClient.undoCreationMutation(sessionId, {
+        expectedRevision: selectedArtifact?.revision,
+        clientMessageId,
+      });
+      if (res.restoredArtifact?.id) {
+        setSelectedArtifactId(res.restoredArtifact.id);
+      }
+      await refreshDetail();
+    } catch (err) {
+      setError(
+        err instanceof ApiClientError ? err.message : "Failed to undo the previous revision.",
+      );
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
   if (loading || !detail) {
     return (
       <div className="space-y-4">
@@ -423,6 +486,17 @@ export function StoryCreationStudio({ sessionId }: { sessionId: string }) {
               <GlobeIcon className="h-3.5 w-3.5 text-accent" />
               <span>Universe Home</span>
             </Link>
+          )}
+
+          {session.status !== "archived" && (selectedArtifact?.revision ?? 1) > 1 && (
+            <button
+              type="button"
+              disabled={busyAction || isPaused}
+              onClick={() => void handleUndoLastRevision()}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-borderSubtle bg-surfaceElevated px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:border-borderStrong hover:text-white disabled:opacity-60"
+            >
+              <span>Undo Change</span>
+            </button>
           )}
 
           {session.status !== "archived" && (
@@ -524,6 +598,24 @@ export function StoryCreationStudio({ sessionId }: { sessionId: string }) {
         </section>
       )}
 
+      {detail.conceptConsistency && !detail.conceptConsistency.valid && (
+        <div
+          role="alert"
+          className="rounded-xl border border-amber-500/45 bg-amber-950/50 px-4 py-2.5 text-xs text-amber-100"
+        >
+          <p className="font-semibold text-amber-200">
+            Concept Consistency Check Needed Before Approval:
+          </p>
+          <ul className="mt-1 list-disc space-y-0.5 pl-4">
+            {detail.conceptConsistency.issues
+              .filter((issue) => issue.severity === "error")
+              .map((issue, idx) => (
+                <li key={`${issue.code}-${idx}`}>{issue.explanation}</li>
+              ))}
+          </ul>
+        </div>
+      )}
+
       {/* Split Workspace */}
       <div className="grid min-h-[70dvh] grid-cols-1 gap-4 lg:h-[calc(100dvh-10rem)] lg:grid-cols-[minmax(0,1.05fr)_minmax(0,0.95fr)]">
         {/* Conversation Column */}
@@ -537,8 +629,12 @@ export function StoryCreationStudio({ sessionId }: { sessionId: string }) {
             stage={session.stage}
             progress={progress}
             awaitingAssistant={awaitingAssistant}
+            alternativeSets={detail.alternativeSets ?? []}
+            currentConceptRevision={latestConceptRevision}
+            applyingAlternativeKey={applyingAlternativeKey}
             onSelectStarter={handleSendMessage}
             onSelectAlternative={handleSendMessage}
+            onSelectAlternativeOption={handleSelectAlternativeOption}
             onRetry={() => handleSendMessage("retry")}
           />
           <ComposerBar

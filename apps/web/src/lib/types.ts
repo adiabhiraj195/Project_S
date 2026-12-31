@@ -429,12 +429,14 @@ export interface ApiErrorEnvelopeDto {
 }
 
 export type {
+  AlternativeSet,
   ApproveCreationArtifactRequest,
   ArcRestructureProposal,
   ArtifactPatch,
   AuthorizeUniverseCreationRequest,
   ChangeImpactReport,
   CharacterCollectionArtifact,
+  ConceptConsistencyResult,
   ConceptReadinessEvaluation,
   ConversationSummary,
   CreateCreationSessionRequest,
@@ -449,6 +451,7 @@ export type {
   CreationSessionMode,
   CreationSessionStatus,
   CreationStage,
+  CreativeAlternative,
   CreativeBrief,
   CreativeDecision,
   CreativeStrategy,
@@ -459,6 +462,7 @@ export type {
   PatchCreationArtifactRequest,
   RelationshipOverviewArtifact,
   ReviseCreationArtifactRequest,
+  SelectAlternativeRequest,
   SendCreationMessageRequest,
   SendCreationMessageResponse,
   SessionCreativeState,
@@ -467,6 +471,7 @@ export type {
   StoryConceptArtifact,
   StoryDependency,
   StoryExplanation,
+  UndoCreationMutationRequest,
   UniverseCreationAuthorization,
   UniverseCreationBriefArtifact,
   UniverseSummaryArtifact,

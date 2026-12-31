@@ -54,6 +54,21 @@ export class StoryExplanationEngine {
         content: a.content,
       }));
 
+    const recentMessages = context.recentMessages.slice(-8).map((m) => ({
+      role: m.role,
+      content: m.content.slice(0, 600),
+    }));
+    const creativeState = context.session.creativeState;
+    const alternativeSets = creativeState?.alternativeSets ?? [];
+    const activeOrLatestAltSet =
+      (creativeState?.activeAlternativeSetId
+        ? alternativeSets.find((s) => s.id === creativeState.activeAlternativeSetId)
+        : undefined) ??
+      alternativeSets[alternativeSets.length - 1] ??
+      null;
+    const priorAlternatives =
+      activeOrLatestAltSet?.alternatives ?? creativeState?.lastStrategy?.alternatives ?? [];
+
     try {
       const prompt = getPromptTemplate("director.story-explainer.v1");
       const result = await this.chatProvider.generateStructured({
@@ -67,6 +82,12 @@ export class StoryExplanationEngine {
           artifacts: artifactSummaries,
           canonicalFactsSummary: context.canonicalFactsSummary,
           relevantEpisodes: context.relevantEpisodes,
+          recentMessages,
+          conversationSummary: context.conversationSummary,
+          creatorPreferences: context.creatorPreferences,
+          referenceResolutionNotes: context.referenceResolutionNotes,
+          activeAlternativeSet: activeOrLatestAltSet,
+          priorSuggestedAlternatives: priorAlternatives,
           establishedDecisions: context.decisions.userEstablishedOrApproved.map((d) => ({
             topic: d.topic,
             value: d.value,
@@ -98,7 +119,9 @@ export class StoryExplanationEngine {
       return this.buildGroundedFallbackExplanation({
         context,
         topic,
+        questionText: input.questionText,
         artifactSummaries,
+        priorAlternatives,
       });
     }
   }
@@ -106,6 +129,7 @@ export class StoryExplanationEngine {
   private buildGroundedFallbackExplanation(input: {
     context: CreativeContextPackage;
     topic: StoryExplanationTopic;
+    questionText: string;
     artifactSummaries: Array<{
       artifactType: CreationArtifactType;
       status: string;
@@ -113,8 +137,15 @@ export class StoryExplanationEngine {
       title: string;
       content: Record<string, unknown>;
     }>;
+    priorAlternatives: Array<{
+      id: string;
+      title: string;
+      description: string;
+      narrativeEffect: string;
+      tradeoffs: string[];
+    }>;
   }): StoryExplanation {
-    const { context, topic, artifactSummaries } = input;
+    const { context, topic, questionText, artifactSummaries, priorAlternatives } = input;
     const concept = context.artifactsByType.story_concept?.content;
     const world = context.artifactsByType.world_foundation?.content;
     const arc = context.artifactsByType.story_arc?.content;
@@ -136,8 +167,33 @@ export class StoryExplanationEngine {
     if (context.pendingChangePlan) {
       proposedIdeas.push(`Pending change plan (unapproved): ${context.pendingChangePlan.summary}`);
     }
+    for (const alt of priorAlternatives.slice(0, 3)) {
+      proposedIdeas.push(`Unapplied option — ${alt.title}: ${alt.description}`);
+    }
 
     const parts: string[] = [];
+    const qLower = questionText.toLowerCase();
+    const ordinalMatch = qLower.match(/\boption\s*(1|2|3|one|two|three|first|second|third)\b|\b(first|second|third)\s+(?:option|alternative)\b/i);
+    if (ordinalMatch && priorAlternatives.length > 0) {
+      const token = (ordinalMatch[1] ?? ordinalMatch[2] ?? "1").toLowerCase();
+      const idx =
+        token === "2" || token === "two" || token === "second"
+          ? 1
+          : token === "3" || token === "three" || token === "third"
+            ? 2
+            : 0;
+      const pickedAlt = priorAlternatives[idx] ?? priorAlternatives[0];
+      if (pickedAlt) {
+        const currentPremise =
+          concept && typeof concept.premise === "string" ? concept.premise : "the current direction";
+        parts.push(
+          `**Comparing Current Direction vs. Option ${idx + 1} (${pickedAlt.title}):**\n` +
+            `- **Current Story Direction:** ${currentPremise}\n` +
+            `- **${pickedAlt.title} (Unapplied Option):** ${pickedAlt.description} Narrative effect: ${pickedAlt.narrativeEffect}.${pickedAlt.tradeoffs.length ? ` Trade-offs: ${pickedAlt.tradeoffs.join("; ")}` : ""}`,
+        );
+      }
+    }
+
     if (concept && typeof concept.premise === "string") {
       const titleText = typeof concept.title === "string" ? concept.title : "Untitled";
       parts.push(`**Concept:** ${titleText} — ${concept.premise}`);
@@ -161,6 +217,9 @@ export class StoryExplanationEngine {
       });
       parts.push(`**Episode Roadmap (${items.length} episodes):** ${summaryItems.join(" -> ")}`);
     }
+    if (context.conversationSummary?.summaryText) {
+      parts.push(`**Conversation Context:** ${context.conversationSummary.summaryText}`);
+    }
 
     const explanationText =
       parts.length > 0
@@ -174,7 +233,7 @@ export class StoryExplanationEngine {
       establishedFacts,
       proposedOrUnconfirmedIdeas: proposedIdeas,
       interpretiveNotes: [
-        "Canon facts above come strictly from your saved artifacts and approved decisions.",
+        "Canon facts above come strictly from your saved artifacts and approved decisions; unapplied alternatives remain exploratory.",
       ],
       groundedArtifactReferences: references,
     };

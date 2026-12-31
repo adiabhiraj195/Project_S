@@ -4,6 +4,7 @@ import type { PostgresSaver } from "@langchain/langgraph-checkpoint-postgres";
 import { getPromptTemplate, type ChatModelProvider, type PromptKey } from "@story-engine/ai";
 import {
   arcCreationInputSchema,
+  alternativeSetSchema,
   artifactPatchSchema,
   characterCollectionArtifactSchema,
   conceptReadinessEvaluationSchema,
@@ -28,9 +29,11 @@ import {
   universeCreationInputSchema,
   userIntentSchema,
   worldFoundationArtifactSchema,
+  type AlternativeSet,
   type ArcCreationInput,
   type ArcRestructureProposal,
   type ArtifactPatch,
+  type ConceptConsistencyResult,
   type ConceptReadinessEvaluation,
   type ConversationSummary,
   type CreationAnalyticsEventName,
@@ -67,9 +70,12 @@ import {
 import {
   buildDecisionUpdatesFromConcept,
   buildUniverseSummaryFromArtifacts,
+  classifyCreativeConflicts,
   compileUniverseCreationInput,
   CreationSessionService,
+  evaluateConceptNovelty,
   evaluateConceptReadiness,
+  evaluateCreativeQuality,
   extractDeterministicStoryDependencies,
   findPatchDecisionViolations,
   generateUniverseCreationBrief,
@@ -78,9 +84,12 @@ import {
   isValidStageTransition,
   mergeConceptReadinessEvaluations,
   mergeCreativeBrief,
+  normalizeCanonicalDecisionTopic,
   reconcileCreativeDecisions,
   validateApprovalGate,
+  validateConceptConsistency,
   validatePostChangeConsistency,
+  type PriorSessionSummary,
   type CreationArtifactEntity,
   type CreationDecisionEntity,
   type CreationMessageEntity,
@@ -110,7 +119,7 @@ import {
   ChangeImpactAnalyzer,
   CreativeContextBuilder,
   CreativeStrategist,
-  evaluatePremiseCreativeRichness,
+  evaluateDiscoveryAssessment,
   StoryExplanationEngine,
   type ChangeImpactAnalysisOutcome,
   type CreativeContextPackage,
@@ -388,9 +397,186 @@ function isExplicitApprovalText(text: string): boolean {
   if (!lower || hasObjectionOrQuestionMarkers(lower)) {
     return false;
   }
-  return /\b(approve|approved|looks good|looks great|ship it|lock it in|go ahead|let'?s proceed|proceed|continue to|move on|accept)\b/.test(
+  return /\b(approve|approved|ship it|lock it in|go ahead|let'?s proceed|proceed|continue to|move on|accept)\b/.test(
     lower,
   );
+}
+
+export function isCasualPraiseText(text: string): boolean {
+  const lower = text.trim().toLowerCase().replace(/[!.,]+$/g, "");
+  if (!lower || lower.includes("?")) return false;
+  return /^(looks good|looks great|looks interesting|that looks good|sounds good|sounds great|sounds interesting|i like it|i like that|i love it|nice|cool|awesome|great start)$/.test(
+    lower,
+  );
+}
+
+export function isUndoRequestText(text: string): boolean {
+  const lower = text.trim().toLowerCase();
+  if (!lower) return false;
+  if (detectGoBackTargetStage(lower)) return false;
+  if (
+    /^(?:please\s+)?(?:undo|revert|roll\s*back)(?:\s+(?:that|this|it|last|previous|the\s+last\s+(?:change|edit|revision)|the\s+previous\s+(?:change|edit|revision)))?[.!?]*$/.test(
+      lower,
+    )
+  ) {
+    return true;
+  }
+  return /\b(?:undo|revert|roll\s*back)\s+(?:that|the\s+last(?:\s+(?:change|edit|revision))?|the\s+previous(?:\s+(?:change|edit|revision))?|what\s+(?:you\s+)?just\s+(?:changed|did|edited))\b/.test(
+    lower,
+  );
+}
+
+export function isExplanationQuestionText(text: string): boolean {
+  const lower = text.trim().toLowerCase();
+  if (!lower) return false;
+  if (isHypotheticalWhatIfText(lower)) return false;
+  return (
+    /\b(?:explain|clarify|compare|walk me through|help me understand|break down|why does|why did|why would|why is|why was|what is the point of|how does .+ connect)\b/.test(
+      lower,
+    ) && !hasExplicitChangeMarkers(lower)
+  );
+}
+
+export function isExploreAlternativesText(text: string): boolean {
+  const lower = text.trim().toLowerCase();
+  if (!lower) return false;
+  if (lower.startsWith("[request_alternatives]")) return true;
+  if (
+    /\b(?:apply|use|pick|select|choose|go with|adopt|switch to)\s+(?:the\s+)?(?:option|alternative)\b/.test(
+      lower,
+    )
+  ) {
+    return false;
+  }
+  return /\b(?:give me|show me|suggest|offer|pitch|brainstorm|explore|what are|come up with)\b[^.?!]{0,50}\b(?:alternatives?|options?|angles?|directions?|possibilities|variations)\b|\b(?:other|different|fresh|alternative)\s+(?:angles?|options?|directions?|possibilities)\b/.test(
+    lower,
+  );
+}
+
+export function resolveNaturalLanguageAlternativeSelection(params: {
+  text: string;
+  activeArtifact: CreationArtifactEntity | null;
+  creativeState?: SessionCreativeState | null;
+}): { alternativeSetId: string; alternativeId: string; expectedRevision?: number } | null {
+  const { text, activeArtifact, creativeState } = params;
+  const lower = text.trim().toLowerCase();
+  if (!lower || !activeArtifact || !creativeState) return null;
+  if (/\b(compare|explain|why|how|what if|what about)\b/.test(lower) || lower.includes("?")) {
+    return null;
+  }
+
+  const activeSet =
+    (creativeState.activeAlternativeSetId
+      ? (creativeState.alternativeSets ?? []).find(
+          (s) => s.id === creativeState.activeAlternativeSetId,
+        )
+      : (creativeState.alternativeSets ?? []).find((s) => s.status === "presented")) ?? null;
+  if (
+    !activeSet ||
+    activeSet.status !== "presented" ||
+    activeSet.baseArtifactId !== activeArtifact.id ||
+    activeSet.baseRevision !== activeArtifact.revision ||
+    activeSet.alternatives.length === 0
+  ) {
+    return null;
+  }
+
+  const explicitSelectVerb =
+    /\b(apply|use|pick|select|choose|go with|let'?s go with|adopt|switch to|lock in)\b/.test(
+      lower,
+    ) || /^option\s*(?:1|2|3|one|two|three)[.!]?$/i.test(lower);
+  if (!explicitSelectVerb) return null;
+
+  const ordinalMatch = lower.match(
+    /\b(?:option|alternative|direction|choice)\s*(?:#)?\s*(1|2|3|one|two|three|first|second|third)\b|\b(first|second|third)\s+(?:option|alternative|one|direction)\b/i,
+  );
+  if (ordinalMatch) {
+    const token = (ordinalMatch[1] ?? ordinalMatch[2] ?? "").toLowerCase();
+    const index =
+      token === "1" || token === "one" || token === "first"
+        ? 0
+        : token === "2" || token === "two" || token === "second"
+          ? 1
+          : token === "3" || token === "three" || token === "third"
+            ? 2
+            : -1;
+    const alt = index >= 0 ? activeSet.alternatives[index] : undefined;
+    if (alt) {
+      return {
+        alternativeSetId: activeSet.id,
+        alternativeId: alt.id,
+        expectedRevision: activeArtifact.revision,
+      };
+    }
+  }
+
+  const titleMatches = activeSet.alternatives.filter(
+    (alt) => alt.title.trim().length >= 4 && lower.includes(alt.title.trim().toLowerCase()),
+  );
+  if (titleMatches.length === 1 && titleMatches[0]) {
+    return {
+      alternativeSetId: activeSet.id,
+      alternativeId: titleMatches[0].id,
+      expectedRevision: activeArtifact.revision,
+    };
+  }
+  return null;
+}
+
+const INTERNAL_FIELD_REPLACEMENTS: ReadonlyArray<[RegExp, string]> = [
+  [/\btargetArtifactType\b/g, "target section"],
+  [/\bprotagonistHook\b/g, "protagonist"],
+  [/\bsettingHook\b/g, "setting"],
+  [/\bcentralConflict\b/g, "central conflict"],
+  [/\bcentralMystery\b/g, "central mystery"],
+  [/\bepisode1Hook\b/g, "opening episode hook"],
+  [/\bcontentBoundaries\b/g, "content boundaries"],
+  [/\btargetDurationMinutes\b/g, "episode duration"],
+  [/\btargetEpisodeCount\b/g, "episode count"],
+  [/\btargetFormat\b/g, "story format"],
+  [/\bbriefSummary\b/g, "creative brief"],
+  [/\bcreativeState\b/g, "session state"],
+  [/\bcreationDecisions\b/g, "creative decisions"],
+  [/\bstoryDependencies\b/g, "story connections"],
+  [/\bapprovedConceptRevision\b/g, "approved concept"],
+  [/\bactiveUniverseBriefRevision\b/g, "universe brief"],
+  [/\bbaseRevision\b/g, "current version"],
+  [/\bnarrativePotential\b/g, "story potential"],
+  [/\bclientMessageId\b/g, "request reference"],
+  [/\bstructuredPayload\b/g, "details"],
+  [/\baiDecisionsProposed\b/g, "suggested directions"],
+  [/\buser_approved\b/g, "approved"],
+  [/\buser_established\b/g, "established"],
+  [/\buser_rejected\b/g, "rejected"],
+  [/\bai_proposed\b/g, "suggested"],
+  [/\bneeds_clarification\b/g, "needs clarification"],
+  [/\buniverse_creation_brief\b/g, "Universe Creation Brief"],
+  [/\buniverse_creation_confirmation\b/g, "universe build confirmation"],
+  [/\bstory_concept\b/g, "Story Concept"],
+  [/\bworld_foundation\b/g, "World Foundation"],
+  [/\bstory_arc\b/g, "Story Arc"],
+  [/\bepisode_roadmap\b/g, "Episode Roadmap"],
+  [/\bepisode_draft\b/g, "Episode Draft"],
+  [/\bexplore_alternatives\b/g, "exploring alternatives"],
+  [/\bapply_selected_alternative\b/g, "applying your chosen alternative"],
+  [/\bundo_last_change\b/g, "undoing the last change"],
+];
+
+export function sanitizeUserFacingResponse(text: string): string {
+  let out = text;
+  for (const [pattern, replacement] of INTERNAL_FIELD_REPLACEMENTS) {
+    out = out.replace(pattern, replacement);
+  }
+  out = out
+    .replace(
+      /\bThe user (requested|asked|wants|chose|rejected)\b/gi,
+      (_m: string, v: string) => `You ${v.toLowerCase()}`,
+    )
+    .replace(
+      /\bThe creator (requested|asked|wants|chose|rejected)\b/gi,
+      (_m: string, v: string) => `You ${v.toLowerCase()}`,
+    );
+  return out;
 }
 
 function isExplicitPauseText(text: string): boolean {
@@ -463,18 +649,6 @@ function inferArcInputFromUniverseAndBrief(params: {
     constraints: brief.userConstraints.slice(0, 8),
     idempotencyKey,
   });
-}
-
-function shouldCountAsSparselySpecified(brief: CreativeBrief, userMessageText: string): boolean {
-  const evalResult = evaluatePremiseCreativeRichness({
-    messageText: userMessageText,
-    brief,
-    decisions: [],
-    activeConcept: null,
-    delegatedToAi: false,
-    priorAssistantTurnCount: 0,
-  });
-  return evalResult.isSparseOrGeneric;
 }
 
 function isHypotheticalWhatIfText(text: string): boolean {
@@ -1738,6 +1912,11 @@ interface TurnActionDecision {
   targetSection?: string;
   targetEntity?: string;
   goBackTargetStage?: CreationStage;
+  selectedAlternative?: {
+    alternativeSetId: string;
+    alternativeId: string;
+    expectedRevision?: number;
+  };
 }
 
 interface TurnExecutionOutcome {
@@ -1769,7 +1948,13 @@ interface TurnGraphState {
   sessionId: string;
   userId: string;
   messageId: string;
+  userClientMessageId: string | null;
   userText: string;
+  selectedAlternativePayload: {
+    alternativeSetId: string;
+    alternativeId: string;
+    expectedRevision?: number;
+  } | null;
   alreadyProcessed: boolean;
   session: CreationSessionEntity | null;
   activeArtifact: CreationArtifactEntity | null;
@@ -1900,7 +2085,16 @@ export class CreativeDirectorOrchestrator {
       sessionId: Annotation<string>(),
       userId: Annotation<string>(),
       messageId: Annotation<string>(),
+      userClientMessageId: Annotation<string | null>({
+        reducer: (_p, n) => n,
+        default: () => null,
+      }),
       userText: Annotation<string>({ reducer: (_p, n) => n, default: () => "" }),
+      selectedAlternativePayload: Annotation<{
+        alternativeSetId: string;
+        alternativeId: string;
+        expectedRevision?: number;
+      } | null>({ reducer: (_p, n) => n, default: () => null }),
       alreadyProcessed: Annotation<boolean>({ reducer: (_p, n) => n, default: () => false }),
       session: Annotation<CreationSessionEntity | null>({
         reducer: (_p, n) => n,
@@ -2008,10 +2202,29 @@ export class CreativeDirectorOrchestrator {
           built.context.activeArtifact ??
           latestArtifacts.find((a) => a.status !== "superseded") ??
           null;
+        const rawSelAlt = message?.structuredPayload?.["selectedAlternative"];
+        const selectedAlternativePayload =
+          rawSelAlt &&
+          typeof rawSelAlt === "object" &&
+          typeof (rawSelAlt as Record<string, unknown>).alternativeSetId === "string" &&
+          typeof (rawSelAlt as Record<string, unknown>).alternativeId === "string"
+            ? {
+                alternativeSetId: String((rawSelAlt as Record<string, unknown>).alternativeSetId),
+                alternativeId: String((rawSelAlt as Record<string, unknown>).alternativeId),
+                ...(typeof (rawSelAlt as Record<string, unknown>).expectedRevision === "number"
+                  ? {
+                      expectedRevision: (rawSelAlt as Record<string, unknown>)
+                        .expectedRevision as number,
+                    }
+                  : {}),
+              }
+            : null;
 
         return {
           session,
+          userClientMessageId: message?.clientMessageId ?? null,
           userText,
+          selectedAlternativePayload,
           alreadyProcessed,
           activeArtifact,
           latestArtifacts,
@@ -2036,6 +2249,7 @@ export class CreativeDirectorOrchestrator {
           decisions: state.decisions,
           contextPackage: state.contextPackage,
           userText: state.userText,
+          selectedAlternativePayload: state.selectedAlternativePayload,
         });
         return { intentResult: classified };
       })
@@ -2075,6 +2289,7 @@ export class CreativeDirectorOrchestrator {
           readinessEvaluation,
           contextPackage: state.contextPackage,
           userText: state.userText,
+          selectedAlternativePayload: state.selectedAlternativePayload,
         });
         return {
           assessment,
@@ -2161,6 +2376,7 @@ export class CreativeDirectorOrchestrator {
           session,
           userId: state.userId,
           messageId: state.messageId,
+          userClientMessageId: state.userClientMessageId,
           userText: state.userText,
           activeArtifact: state.activeArtifact,
           latestArtifacts: state.latestArtifacts,
@@ -2192,9 +2408,13 @@ export class CreativeDirectorOrchestrator {
             : {}),
           ...(state.creativeStrategy ? { lastStrategy: state.creativeStrategy } : {}),
         });
+        const cleanMessage = state.executionOutcome.alreadyPersistedByService
+          ? state.executionOutcome.doneMessage
+          : sanitizeUserFacingResponse(state.executionOutcome.doneMessage);
         return {
           executionOutcome: {
             ...state.executionOutcome,
+            doneMessage: cleanMessage,
             nextCreativeState: mergedCreativeState,
           },
         };
@@ -2216,6 +2436,7 @@ export class CreativeDirectorOrchestrator {
             existingDecisions: state.decisions,
             stage: session.stage,
             outcome,
+            clientMessageId: state.userClientMessageId,
           });
         } else if (state.updatedSummary || state.updatedPreferences.length > 0) {
           await this.deps.uow.runInTransaction(async (tx) => {
@@ -2250,6 +2471,7 @@ export class CreativeDirectorOrchestrator {
         if (
           action === "critique_concept" ||
           action === "propose_alternatives" ||
+          action === "explore_alternatives" ||
           action === "explore_hypothetical"
         ) {
           return "developCreativeStrategy";
@@ -2259,11 +2481,8 @@ export class CreativeDirectorOrchestrator {
           action === "propose_change_plan" ||
           action === "restructure_arc" ||
           action === "revise_active_artifact" ||
-          (action === "revise_concept" &&
-            Boolean(
-              state.contextPackage?.artifactsByType.world_foundation ||
-                state.contextPackage?.artifactsByType.story_arc,
-            ))
+          action === "revise_concept" ||
+          action === "apply_selected_alternative"
         ) {
           return "planStoryChanges";
         }
@@ -2291,6 +2510,9 @@ export class CreativeDirectorOrchestrator {
         sessionId: payload.sessionId,
         userId: payload.userId,
         messageId: payload.messageId,
+        userClientMessageId: null,
+        userText: "",
+        selectedAlternativePayload: null,
         alreadyProcessed: false,
         contextPackage: null,
         updatedSummary: null,
@@ -2328,10 +2550,60 @@ export class CreativeDirectorOrchestrator {
     decisions: CreationDecisionEntity[];
     contextPackage?: CreativeContextPackage | null;
     userText: string;
+    selectedAlternativePayload?: {
+      alternativeSetId: string;
+      alternativeId: string;
+      expectedRevision?: number;
+    } | null;
   }): Promise<z.infer<typeof intentClassifierOutputSchema>> {
-    const { session, activeArtifact, recentMessages, decisions, contextPackage, userText: text } =
-      params;
+    const {
+      session,
+      activeArtifact,
+      recentMessages,
+      decisions,
+      contextPackage,
+      userText: text,
+      selectedAlternativePayload = null,
+    } = params;
     const localRejected = extractRejectedIdeaPhrases(text);
+
+    if (selectedAlternativePayload) {
+      return {
+        intent: "apply_alternative",
+        confidence: 1,
+        targetArtifactType: "story_concept",
+        delegatedDimensions: [],
+        rejectedSignals: localRejected,
+        summaryForUser: "Applying the selected alternative option.",
+      };
+    }
+
+    const nlSelectedAlt = resolveNaturalLanguageAlternativeSelection({
+      text,
+      activeArtifact,
+      creativeState: session.creativeState,
+    });
+    if (nlSelectedAlt) {
+      return {
+        intent: "apply_alternative",
+        confidence: 0.99,
+        targetArtifactType: "story_concept",
+        delegatedDimensions: [],
+        rejectedSignals: localRejected,
+        summaryForUser: "Applying the chosen alternative direction.",
+      };
+    }
+
+    if (isUndoRequestText(text)) {
+      return {
+        intent: "undo",
+        confidence: 1,
+        ...(activeArtifact ? { targetArtifactType: activeArtifact.artifactType } : {}),
+        delegatedDimensions: [],
+        rejectedSignals: localRejected,
+        summaryForUser: "Undoing the previous change.",
+      };
+    }
 
     const goBackTarget = detectGoBackTargetStage(text);
     if (goBackTarget) {
@@ -2568,10 +2840,46 @@ export class CreativeDirectorOrchestrator {
       return classified;
     }
 
+    if (isCasualPraiseText(text)) {
+      return {
+        ...classified,
+        intent: "give_feedback",
+        explicitUniverseBuildAuthorization: false,
+        confidence: Math.min(classified.confidence, 0.8),
+      };
+    }
+
+    if (
+      classified.intent !== "hypothetical_what_if" &&
+      classified.intent !== "approve" &&
+      isExplanationQuestionText(text)
+    ) {
+      classified = {
+        ...classified,
+        intent: "request_explanation",
+        confidence: Math.max(classified.confidence, 0.92),
+      };
+    }
+
+    if (
+      classified.intent !== "apply_alternative" &&
+      classified.intent !== "request_explanation" &&
+      classified.intent !== "ask_explanation" &&
+      isExploreAlternativesText(text) &&
+      !hasExplicitChangeMarkers(text)
+    ) {
+      classified = {
+        ...classified,
+        intent: "explore_alternatives",
+        confidence: Math.max(classified.confidence, 0.92),
+      };
+    }
+
     if (
       classified.intent !== "approve" &&
       isExplicitApprovalText(text) &&
       !isDelegationPhrase(text) &&
+      !isCasualPraiseText(text) &&
       (session.stage.endsWith("_review") || session.stage.endsWith("_approval"))
     ) {
       classified = { ...classified, intent: "approve", confidence: 0.95 };
@@ -2617,7 +2925,37 @@ export class CreativeDirectorOrchestrator {
           decisions,
           conceptRevision: conceptArtifact.revision,
         });
-        readinessEvaluation = detReadiness;
+        const consistencyResult = validateConceptConsistency({
+          concept: parsedConcept.data,
+          conceptRevision: conceptArtifact.revision,
+          decisions,
+          creatorPreferences: session.creativeState?.creatorPreferences ?? [],
+          briefSummary: session.briefSummary,
+        });
+        const consistencyBlockingIssues = consistencyResult.issues
+          .filter((issue) => issue.severity === "error")
+          .map((issue) => ({
+            topic: issue.fields[0] ?? issue.code.toLowerCase(),
+            reason: issue.explanation,
+            ...(issue.suggestedResolution
+              ? { questionOrRecommendation: issue.suggestedResolution }
+              : {}),
+          }));
+        const consistencyWarnings = consistencyResult.issues
+          .filter((issue) => issue.severity === "warning")
+          .map((issue) => issue.explanation);
+
+        readinessEvaluation = {
+          ...detReadiness,
+          isReady: detReadiness.isReady && consistencyResult.valid,
+          blockingIssues: [...detReadiness.blockingIssues, ...consistencyBlockingIssues],
+          warnings: [...detReadiness.warnings, ...consistencyWarnings],
+          recommendedNextAction:
+            !detReadiness.isReady || !consistencyResult.valid
+              ? "present_concept_review"
+              : detReadiness.recommendedNextAction,
+          consistencyResult,
+        };
 
         if (
           session.stage === "concept_review" &&
@@ -2662,10 +3000,26 @@ export class CreativeDirectorOrchestrator {
 
     let recommendedAction: DirectorAction = "handle_question";
     if (session.stage === "idea_capture") {
+      const discoveryEval = evaluateDiscoveryAssessment({
+        messageText: userText,
+        brief: session.briefSummary,
+        decisions,
+        activeConcept: null,
+        delegatedToAi: intentResult.intent === "delegate_to_ai" || isDelegationPhrase(userText),
+        priorAssistantTurnCount: recentMessages.filter(
+          (m) => m.role === "assistant" && m.messageType === "question",
+        ).length,
+        isOpenExplorationRequest:
+          intentResult.intent === "request_alternatives" ||
+          intentResult.intent === "explore_alternatives",
+        recentUserTexts: recentMessages.filter((m) => m.role === "user").map((m) => m.content),
+      });
       recommendedAction =
-        intentResult.intent === "delegate_to_ai" || !shouldCountAsSparselySpecified(session.briefSummary, userText)
-          ? "develop_concept"
-          : "ask_question";
+        discoveryEval.mode === "open_exploration"
+          ? "propose_alternatives"
+          : discoveryEval.status === "sufficient"
+            ? "develop_concept"
+            : "ask_question";
     } else if (session.stage === "universe_creation_confirmation") {
       recommendedAction =
         intentResult.intent === "authorize_universe_creation" &&
@@ -2792,6 +3146,11 @@ export class CreativeDirectorOrchestrator {
     readinessEvaluation: ConceptReadinessEvaluation | null;
     contextPackage?: CreativeContextPackage | null;
     userText: string;
+    selectedAlternativePayload?: {
+      alternativeSetId: string;
+      alternativeId: string;
+      expectedRevision?: number;
+    } | null;
   }): TurnActionDecision {
     const {
       session,
@@ -2801,6 +3160,7 @@ export class CreativeDirectorOrchestrator {
       readinessEvaluation,
       contextPackage,
       userText,
+      selectedAlternativePayload = null,
     } = params;
     const intent = intentResult.intent;
 
@@ -2815,6 +3175,28 @@ export class CreativeDirectorOrchestrator {
         action: "go_back",
         reason: "User requested returning to a prior stage.",
         goBackTargetStage: intentResult.goBackTargetStage ?? "concept_review",
+      };
+    }
+    if (intent === "undo") {
+      return {
+        action: "undo_last_change",
+        reason: "Deterministically restoring previous valid artifact state.",
+        ...(activeArtifact ? { targetArtifactType: activeArtifact.artifactType } : {}),
+      };
+    }
+    if (intent === "apply_alternative") {
+      const resolvedSelection =
+        selectedAlternativePayload ??
+        resolveNaturalLanguageAlternativeSelection({
+          text: userText,
+          activeArtifact,
+          creativeState: session.creativeState,
+        });
+      return {
+        action: "apply_selected_alternative",
+        reason: "Applying creator-selected alternative direction to Story Concept.",
+        targetArtifactType: "story_concept",
+        ...(resolvedSelection ? { selectedAlternative: resolvedSelection } : {}),
       };
     }
 
@@ -2833,10 +3215,10 @@ export class CreativeDirectorOrchestrator {
         ...(activeArtifact ? { targetArtifactType: activeArtifact.artifactType } : {}),
       };
     }
-    if (intent === "ask_explanation") {
+    if (intent === "ask_explanation" || intent === "request_explanation") {
       return {
         action: "explain_story",
-        reason: "Explaining established canon and creative decisions in natural language.",
+        reason: "Explaining established canon, alternatives, and creative decisions in natural language.",
         ...(activeArtifact ? { targetArtifactType: activeArtifact.artifactType } : {}),
       };
     }
@@ -2863,7 +3245,22 @@ export class CreativeDirectorOrchestrator {
     }
 
     if (session.stage === "idea_capture") {
-      if (intent === "request_alternatives" || intent === "explore_alternatives") {
+      const discoveryEval = evaluateDiscoveryAssessment({
+        messageText: userText,
+        brief: session.briefSummary,
+        decisions: contextPackage?.decisions.all ?? [],
+        activeConcept: null,
+        delegatedToAi: intent === "delegate_to_ai" || isDelegationPhrase(userText),
+        priorAssistantTurnCount: (contextPackage?.recentMessages ?? []).filter(
+          (m) => m.role === "assistant" && m.messageType === "question",
+        ).length,
+        isOpenExplorationRequest:
+          intent === "request_alternatives" || intent === "explore_alternatives",
+        recentUserTexts: (contextPackage?.recentMessages ?? [])
+          .filter((m) => m.role === "user")
+          .map((m) => m.content),
+      });
+      if (discoveryEval.mode === "open_exploration") {
         return {
           action: "propose_alternatives",
           reason: "Presenting genuinely distinct opening story directions for creator choice.",
@@ -2871,12 +3268,20 @@ export class CreativeDirectorOrchestrator {
       }
       return {
         action:
-          assessment?.recommendedAction === "ask_question" ? "ask_question" : "develop_concept",
+          discoveryEval.status === "sufficient" || assessment?.recommendedAction === "develop_concept"
+            ? "develop_concept"
+            : "ask_question",
         reason: "Idea discovery & progressive concept synthesis.",
       };
     }
 
     if (session.stage === "completed" || session.stage === "story_director") {
+      if (intent === "request_alternatives" || intent === "explore_alternatives") {
+        return {
+          action: "propose_alternatives",
+          reason: "Exploring alternative story directions without altering canon.",
+        };
+      }
       return {
         action: "direct_story",
         reason: "Session in Story Director / completed stage.",
@@ -2895,6 +3300,14 @@ export class CreativeDirectorOrchestrator {
           targetArtifactType: "universe_creation_brief",
         };
       }
+      if (intent === "request_alternatives" || intent === "explore_alternatives") {
+        return {
+          action: "explore_alternatives",
+          reason: "Exploring alternative creative directions without altering the brief.",
+          ...(activeArtifact ? { targetArtifactType: activeArtifact.artifactType } : {}),
+          ...(intentResult.targetSection ? { targetSection: intentResult.targetSection } : {}),
+        };
+      }
       if (
         isNonAuthorizingAffirmationOrDelegationText(userText) &&
         !hasExplicitChangeMarkers(userText) &&
@@ -2910,8 +3323,6 @@ export class CreativeDirectorOrchestrator {
         intent === "request_change" ||
         intent === "give_feedback" ||
         intent === "revise_concept" ||
-        intent === "request_alternatives" ||
-        intent === "explore_alternatives" ||
         intent === "provide_idea" ||
         intent === "answer_question"
       ) {
@@ -2922,7 +3333,7 @@ export class CreativeDirectorOrchestrator {
           ...(intentResult.targetSection ? { targetSection: intentResult.targetSection } : {}),
         };
       }
-      if (intent === "ask_question" || intent === "request_explanation") {
+      if (intent === "ask_question") {
         return {
           action: "handle_question",
           reason: "Answering creator question about the Universe Creation Brief.",
@@ -2938,10 +3349,13 @@ export class CreativeDirectorOrchestrator {
 
     if (session.stage === "concept_review" || session.stage === "concept_approval") {
       if (intent === "approve" && activeArtifact) {
-        if (readinessEvaluation && !readinessEvaluation.isReady) {
+        if (
+          (readinessEvaluation && !readinessEvaluation.isReady) ||
+          (readinessEvaluation?.consistencyResult && !readinessEvaluation.consistencyResult.valid)
+        ) {
           return {
             action: "present_concept_review",
-            reason: "Blocking concept readiness issues must be resolved before approving.",
+            reason: "Blocking concept readiness or consistency issues must be resolved before approving.",
             targetArtifactType: "story_concept",
           };
         }
@@ -2954,12 +3368,26 @@ export class CreativeDirectorOrchestrator {
       if (intent === "request_alternatives" || intent === "explore_alternatives") {
         return {
           action: "explore_alternatives",
-          reason: "Exploring alternative creative directions for Story Concept.",
+          reason: "Exploring alternative creative directions for Story Concept without mutating it.",
           targetArtifactType: "story_concept",
           ...(intentResult.targetSection ? { targetSection: intentResult.targetSection } : {}),
         };
       }
-      if (intent === "ask_question" || intent === "request_explanation") {
+      if (intent === "delegate_to_ai") {
+        return {
+          action: "critique_concept",
+          reason: "Offering creative strategy guidance instead of making an unrequested concept mutation.",
+          targetArtifactType: "story_concept",
+        };
+      }
+      if (isCasualPraiseText(userText)) {
+        return {
+          action: "present_concept_review",
+          reason: "Acknowledging creator praise and asking whether to refine or explicitly approve.",
+          targetArtifactType: "story_concept",
+        };
+      }
+      if (intent === "ask_question") {
         return {
           action: "handle_question",
           reason: "Answering question about the Story Concept.",
@@ -2986,18 +3414,23 @@ export class CreativeDirectorOrchestrator {
         targetArtifactType: activeArtifact.artifactType,
       };
     }
-    if (intent === "ask_question" || intent === "request_explanation") {
+    if (intent === "ask_question") {
       return {
         action: "handle_question",
         reason: "Answering creator question about active stage artifact.",
       };
     }
+    if (intent === "request_alternatives" || intent === "explore_alternatives") {
+      return {
+        action: "explore_alternatives",
+        reason: "Exploring alternative directions without mutating active artifact.",
+        ...(activeArtifact ? { targetArtifactType: activeArtifact.artifactType } : {}),
+        ...(intentResult.targetSection ? { targetSection: intentResult.targetSection } : {}),
+      };
+    }
     if (activeArtifact) {
       return {
-        action:
-          intent === "request_alternatives" || intent === "explore_alternatives"
-            ? "explore_alternatives"
-            : "revise_active_artifact",
+        action: "revise_active_artifact",
         reason: "Applying targeted feedback to stage artifact.",
         targetArtifactType: intentResult.targetArtifactType ?? activeArtifact.artifactType,
         ...(intentResult.targetSection ? { targetSection: intentResult.targetSection } : {}),
@@ -3017,6 +3450,7 @@ export class CreativeDirectorOrchestrator {
     session: CreationSessionEntity;
     userId: string;
     messageId: string;
+    userClientMessageId?: string | null;
     userText: string;
     activeArtifact: CreationArtifactEntity | null;
     latestArtifacts: CreationArtifactEntity[];
@@ -3034,6 +3468,7 @@ export class CreativeDirectorOrchestrator {
       session,
       userId,
       messageId,
+      userClientMessageId = null,
       userText,
       activeArtifact,
       latestArtifacts,
@@ -3145,6 +3580,475 @@ export class CreativeDirectorOrchestrator {
           doneMessage: message,
           messageType: "review_prompt",
           alreadyPersistedByService: true,
+          decisionUpdates: [],
+          createdArtifacts: [],
+          analyticsEvents: [],
+        };
+      }
+      case "undo_last_change": {
+        const undoOutcome = await this.sessionService.undoLastArtifactMutation({
+          userId,
+          sessionId: session.id,
+          request: {
+            ...(userClientMessageId ? { clientMessageId: userClientMessageId } : {}),
+          },
+          sourceMessageId: messageId,
+        });
+
+        let replyMsg: string;
+        let msgType: DirectorTurnMessageType = "text";
+        const payload: Record<string, unknown> = {
+          inReplyToMessageId: messageId,
+          undoResult: {
+            undone: undoOutcome.undone,
+            ...(undoOutcome.reason ? { reason: undoOutcome.reason } : {}),
+            ...(undoOutcome.targetRevision !== undefined
+              ? { restoredFromRevision: undoOutcome.targetRevision }
+              : {}),
+            ...(undoOutcome.revertedRevision !== undefined
+              ? { revertedRevision: undoOutcome.revertedRevision }
+              : {}),
+            ...(undoOutcome.restoredArtifact
+              ? { newRevision: undoOutcome.restoredArtifact.revision }
+              : {}),
+          },
+        };
+
+        if (!undoOutcome.undone || !undoOutcome.restoredArtifact) {
+          replyMsg =
+            undoOutcome.reason === "requires_confirmation"
+              ? "That change was already approved or locked in for downstream creation. Please confirm explicitly if you want me to roll back the approved Story Concept before undoing it."
+              : "There is no earlier revision to undo yet — your current Story Concept is the starting draft.";
+        } else {
+          const restoredArt = undoOutcome.restoredArtifact;
+          msgType = "review_prompt";
+          payload["artifactId"] = restoredArt.id;
+          payload["artifactType"] = restoredArt.artifactType;
+          payload["revision"] = restoredArt.revision;
+          const consistencyWarnings = (undoOutcome.consistencyResult?.issues ?? [])
+            .filter((i) => i.severity === "error")
+            .map((i) => i.explanation);
+          replyMsg = [
+            `Undid revision ${undoOutcome.revertedRevision} and restored **${restoredArt.title}** back to its revision ${undoOutcome.targetRevision} state (saved cleanly as revision ${restoredArt.revision}, preserving history).`,
+            ...(consistencyWarnings.length > 0
+              ? [`Note: please review ${consistencyWarnings.join(" ")}`]
+              : ["All creative decisions and story connections are back in sync."]),
+          ].join("\n\n");
+        }
+
+        const sanitizedReply = sanitizeUserFacingResponse(replyMsg);
+        await this.deps.uow.runInTransaction(async (tx) => {
+          await tx.creationMessages.create({
+            sessionId: session.id,
+            role: "assistant",
+            messageType: msgType,
+            content: sanitizedReply,
+            structuredPayload: payload,
+          });
+        });
+
+        return {
+          doneMessage: sanitizedReply,
+          messageType: msgType,
+          structuredPayload: payload,
+          alreadyPersistedByService: true,
+          decisionUpdates: [],
+          createdArtifacts: [],
+          analyticsEvents: [],
+        };
+      }
+      case "explore_alternatives": {
+        if (!activeArtifact) {
+          // Before an artifact exists (e.g. idea_capture), use propose_alternatives behavior.
+          const openStrategy =
+            creativeStrategy ??
+            (contextPackage
+              ? await this.strategist.developStrategy({
+                  context: contextPackage,
+                  latestUserMessage: userText,
+                  focusArea: actionDecision.targetSection ?? session.stage,
+                  requestAlternatives: true,
+                })
+              : null);
+          const alts = openStrategy?.alternatives ?? [];
+          if (!openStrategy || alts.length === 0) {
+            return {
+              doneMessage:
+                "I couldn't generate distinct alternative directions right now. Try specifying what angle or element (such as protagonist, setting, or central conflict) you'd like alternatives for.",
+              messageType: "text",
+              alreadyPersistedByService: false,
+              decisionUpdates: [],
+              createdArtifacts: [],
+              analyticsEvents: [],
+            };
+          }
+          const openAltLines = alts.map(
+            (alt, i) =>
+              `${i + 1}. **${alt.title}** — ${alt.description} *(Narrative difference: ${alt.narrativeEffect}${alt.tradeoffs.length ? `; Trade-off: ${alt.tradeoffs[0]}` : ""})*`,
+          );
+          return {
+            doneMessage: [
+              "**Exploring Story Possibilities (Nothing Locked Yet):**",
+              ...openAltLines,
+              openStrategy.purposefulQuestion ?? "Which direction sparks your interest?",
+            ].join("\n\n"),
+            messageType: openStrategy.purposefulQuestion ? "question" : "text",
+            structuredPayload: { creativeStrategy: openStrategy, explorationOnly: true },
+            alreadyPersistedByService: false,
+            decisionUpdates: [],
+            createdArtifacts: [],
+            analyticsEvents: [
+              {
+                eventName: "strategy_proposed",
+                stage: session.stage,
+                metadata: { mode: "explore_alternatives" },
+              },
+            ],
+          };
+        }
+
+        const strategy =
+          creativeStrategy ??
+          (contextPackage
+            ? await this.strategist.developStrategy({
+                context: contextPackage,
+                latestUserMessage: userText,
+                focusArea: actionDecision.targetSection ?? session.stage,
+                requestAlternatives: true,
+              })
+            : null);
+        const validAlternatives = (strategy?.alternatives ?? []).filter(
+          (alt) => alt.title.trim().length > 0 && alt.description.trim().length > 0,
+        );
+        if (!strategy || validAlternatives.length === 0) {
+          return {
+            doneMessage:
+              "I couldn't generate distinct alternative directions right now, so I left your current draft unchanged. Try specifying which aspect (such as protagonist motivation, conflict, or setting) you'd like me to rethink.",
+            messageType: "text",
+            alreadyPersistedByService: false,
+            decisionUpdates: [],
+            createdArtifacts: [],
+            analyticsEvents: [],
+          };
+        }
+
+        const nowIso = new Date().toISOString();
+        const candidateSet: AlternativeSet = alternativeSetSchema.parse({
+          id: randomUUID(),
+          sessionId: session.id,
+          baseArtifactId: activeArtifact.id,
+          baseRevision: activeArtifact.revision,
+          targetSection: actionDecision.targetSection ?? intentResult.targetSection ?? null,
+          focusArea: strategy.focusArea,
+          status: "presented",
+          sourceMessageId: messageId,
+          alternatives: validAlternatives.slice(0, 3),
+          createdAt: nowIso,
+        });
+        const saved = await this.sessionService.saveAlternativeSet({
+          userId,
+          sessionId: session.id,
+          alternativeSet: candidateSet,
+          strategy,
+        });
+
+        const parts: string[] = [
+          "**Alternative Creative Directions (Exploratory Only — Your Current Draft Was Not Changed):**",
+        ];
+        if (strategy.primaryRecommendation) {
+          parts.push(`**Director Recommendation:** ${strategy.primaryRecommendation}`);
+        }
+        const altLines = saved.alternativeSet.alternatives.map((alt, i) => {
+          const extras: string[] = [];
+          if (alt.narrativeDifference || alt.narrativeEffect) {
+            extras.push(`Difference: ${alt.narrativeDifference ?? alt.narrativeEffect}`);
+          }
+          if (alt.strengths?.length) {
+            extras.push(`Strength: ${alt.strengths[0]}`);
+          }
+          if (alt.tradeoffs.length) {
+            extras.push(`Trade-off: ${alt.tradeoffs[0]}`);
+          }
+          return `${i + 1}. **${alt.title}** — ${alt.description}${extras.length ? ` *(${extras.join("; ")})*` : ""}`;
+        });
+        parts.push(altLines.join("\n\n"));
+        parts.push(
+          "Select one of these options to apply it cleanly, or ask me to compare any option with your current draft.",
+        );
+
+        return {
+          doneMessage: parts.join("\n\n"),
+          messageType: "text",
+          structuredPayload: {
+            alternativeSet: saved.alternativeSet,
+            creativeStrategy: strategy,
+            explorationOnly: true,
+          },
+          alreadyPersistedByService: false,
+          nextCreativeState: saved.session.creativeState,
+          decisionUpdates: [],
+          createdArtifacts: [],
+          analyticsEvents: [
+            {
+              eventName: "strategy_proposed",
+              stage: session.stage,
+              artifactType: activeArtifact.artifactType,
+              metadata: {
+                mode: "explore_alternatives",
+                alternativeSetId: saved.alternativeSet.id,
+                count: saved.alternativeSet.alternatives.length,
+              },
+            },
+          ],
+        };
+      }
+      case "apply_selected_alternative": {
+        if (!actionDecision.selectedAlternative) {
+          const clarification =
+            "Please select a specific alternative option from the latest exploration cards, or name the exact option number you want me to apply.";
+          await this.deps.uow.runInTransaction(async (tx) => {
+            await tx.creationMessages.create({
+              sessionId: session.id,
+              role: "assistant",
+              messageType: "question",
+              content: clarification,
+              structuredPayload: { inReplyToMessageId: messageId },
+            });
+          });
+          return {
+            doneMessage: clarification,
+            messageType: "question",
+            alreadyPersistedByService: true,
+            decisionUpdates: [],
+            createdArtifacts: [],
+            analyticsEvents: [],
+          };
+        }
+
+        let resolved: Awaited<ReturnType<CreationSessionService["resolveAlternativeSelection"]>>;
+        try {
+          resolved = await this.sessionService.resolveAlternativeSelection({
+            userId,
+            sessionId: session.id,
+            request: actionDecision.selectedAlternative,
+          });
+        } catch (err) {
+          const msg =
+            err instanceof Error
+              ? err.message
+              : "This alternative option is no longer current and cannot be applied.";
+          const safeMsg = sanitizeUserFacingResponse(msg);
+          await this.deps.uow.runInTransaction(async (tx) => {
+            await tx.creationMessages.create({
+              sessionId: session.id,
+              role: "assistant",
+              messageType: "text",
+              content: safeMsg,
+              structuredPayload: { inReplyToMessageId: messageId, selectionRejected: true },
+            });
+          });
+          return {
+            doneMessage: safeMsg,
+            messageType: "text",
+            alreadyPersistedByService: true,
+            decisionUpdates: [],
+            createdArtifacts: [],
+            analyticsEvents: [],
+          };
+        }
+
+        if (
+          impactOutcome?.executionMode === "propose_plan_first" &&
+          impactOutcome.proposedPlanDraft
+        ) {
+          return this.createAndPresentChangePlan({
+            session,
+            userId,
+            messageId,
+            planDraft: impactOutcome.proposedPlanDraft,
+          });
+        }
+
+        const { activeArtifact: conceptArtifact, alternativeSet, alternative } = resolved;
+        const previousConcept = storyConceptArtifactSchema.parse(conceptArtifact.content);
+        const altDirectionText = [
+          `Apply creator-selected alternative "${alternative.title}"`,
+          alternativeSet.targetSection ? `targeting ${alternativeSet.targetSection}` : "",
+          `Direction: ${alternative.description}`,
+          alternative.premise ? `Premise angle: ${alternative.premise}` : "",
+          alternative.coreConflict ? `Core conflict: ${alternative.coreConflict}` : "",
+          alternative.protagonistMotivation
+            ? `Protagonist motivation: ${alternative.protagonistMotivation}`
+            : "",
+          `Narrative effect: ${alternative.narrativeEffect}`,
+          "Update all dependent concept fields coherently while preserving unaffected established choices and production preferences.",
+        ]
+          .filter(Boolean)
+          .join(". ");
+
+        const recentContext = recentMessages.slice(-4).map((m) => ({
+          role: m.role,
+          content: m.content.slice(0, 400),
+        }));
+        const explicitProd = resolveExplicitProductionPreferences({
+          userText: altDirectionText,
+          recentMessages,
+          decisions,
+          brief: session.briefSummary,
+        });
+
+        const patchPlan = await this.runConceptReviserPatchPlan({
+          session,
+          artifact: conceptArtifact,
+          recentContext,
+          decisions,
+          feedback: altDirectionText,
+          requestAlternatives: false,
+          explicitProduction: explicitProd,
+          schemaName: "director_apply_selected_alternative",
+          temperature: 0.35,
+        });
+        patchPlan.patches = reconcileConceptPatchesForNeutrality({
+          baseRevision: conceptArtifact.revision,
+          currentContent: conceptArtifact.content,
+          patches: patchPlan.patches,
+          explicit: explicitProd,
+          rejectedFormatsInTurn: [],
+        });
+
+        const { applyArtifactPatches } = await import("@story-engine/domain");
+        const candidateRaw =
+          patchPlan.patches.length > 0
+            ? applyArtifactPatches({
+                artifactType: "story_concept",
+                baseRevision: conceptArtifact.revision,
+                currentContent: conceptArtifact.content,
+                patches: patchPlan.patches.map((p) => ({
+                  ...p,
+                  targetArtifactType: "story_concept",
+                  baseRevision: conceptArtifact.revision,
+                })),
+              }).content
+            : {
+                ...conceptArtifact.content,
+                premise: `${previousConcept.premise} (${alternative.title}: ${alternative.description})`.slice(
+                  0,
+                  4000,
+                ),
+              };
+        let nextConcept = enforceProductionNeutralityOnConcept(
+          storyConceptArtifactSchema.parse(candidateRaw),
+          explicitProd,
+        );
+
+        const initialConsistency = validateConceptConsistency({
+          concept: nextConcept,
+          conceptRevision: conceptArtifact.revision + 1,
+          decisions,
+          creatorPreferences: session.creativeState?.creatorPreferences ?? [],
+          briefSummary: session.briefSummary,
+          previousConcept,
+        });
+        if (!initialConsistency.valid) {
+          const errorSummary = initialConsistency.issues
+            .filter((i) => i.severity === "error")
+            .map((i) => i.explanation)
+            .join("; ");
+          try {
+            const repairedPlan = await this.runConceptReviserPatchPlan({
+              session,
+              artifact: {
+                ...conceptArtifact,
+                content: nextConcept,
+              },
+              recentContext,
+              decisions,
+              feedback: `${altDirectionText}. Fix these cross-field consistency issues: ${errorSummary}`,
+              requestAlternatives: false,
+              explicitProduction: explicitProd,
+              priorPatchError: errorSummary,
+              schemaName: "director_apply_alternative_consistency_repair",
+              temperature: 0.2,
+            });
+            if (repairedPlan.patches.length > 0) {
+              const repairedRaw = applyArtifactPatches({
+                artifactType: "story_concept",
+                baseRevision: conceptArtifact.revision,
+                currentContent: nextConcept,
+                patches: repairedPlan.patches.map((p) => ({
+                  ...p,
+                  targetArtifactType: "story_concept",
+                  baseRevision: conceptArtifact.revision,
+                })),
+              }).content;
+              nextConcept = enforceProductionNeutralityOnConcept(
+                storyConceptArtifactSchema.parse(repairedRaw),
+                explicitProd,
+              );
+            }
+          } catch {
+            // If deterministic test model lacks repair turn, proceed only if consistency isn't blocked by rejected rules.
+          }
+        }
+
+        const committed = await this.sessionService.commitAppliedAlternativeConcept({
+          userId,
+          sessionId: session.id,
+          alternativeSetId: alternativeSet.id,
+          alternativeId: alternative.id,
+          baseArtifactId: conceptArtifact.id,
+          baseRevision: conceptArtifact.revision,
+          nextConceptContent: nextConcept,
+          changeSummary: `Applied selected alternative "${alternative.title}"`,
+          sourceMessageId: messageId,
+          clientRequestId: userClientMessageId,
+          extraDecisionUpdates: filterModelDecisionUpdatesForNeutrality({
+            updates: patchPlan.decisionUpdates,
+            explicit: explicitProd,
+          }),
+        });
+
+        const consistencyNotes = committed.consistencyResult.issues
+          .filter((i) => i.severity === "error")
+          .map((i) => i.explanation);
+        const appliedReply = sanitizeUserFacingResponse(
+          [
+            `Applied **${alternative.title}** to your Story Concept (updated cleanly to revision ${committed.artifact.revision}).`,
+            patchPlan.summary || alternative.narrativeEffect,
+            ...(consistencyNotes.length > 0
+              ? [`Please review one detail to keep everything aligned: ${consistencyNotes.join(" ")}`]
+              : []),
+          ].join("\n\n"),
+        );
+
+        await this.deps.uow.runInTransaction(async (tx) => {
+          await tx.creationMessages.create({
+            sessionId: session.id,
+            role: "assistant",
+            messageType: "review_prompt",
+            content: appliedReply,
+            structuredPayload: {
+              stage: committed.session.stage,
+              artifactId: committed.artifact.id,
+              artifactType: "story_concept",
+              revision: committed.artifact.revision,
+              appliedAlternativeSet: committed.alternativeSet,
+              inReplyToMessageId: messageId,
+            },
+          });
+        });
+
+        return {
+          doneMessage: appliedReply,
+          messageType: "review_prompt",
+          structuredPayload: {
+            artifactId: committed.artifact.id,
+            artifactType: "story_concept",
+            revision: committed.artifact.revision,
+            appliedAlternativeSet: committed.alternativeSet,
+          },
+          alreadyPersistedByService: true,
+          nextCreativeState: committed.session.creativeState,
           decisionUpdates: [],
           createdArtifacts: [],
           analyticsEvents: [],
@@ -3397,6 +4301,7 @@ export class CreativeDirectorOrchestrator {
           recentMessages,
           decisions,
           assessment,
+          contextPackage,
           text: userText,
           intent: intentResult.intent,
         });
@@ -3433,7 +4338,9 @@ export class CreativeDirectorOrchestrator {
                 "",
                 "Share your preference (or say **\"you decide\"** if you'd like me to resolve them cleanly).",
               ].join("\n")
-            : "Your Story Concept is ready in the preview panel. Let me know if you'd like adjustments or approve when ready.";
+            : isCasualPraiseText(userText)
+              ? "Glad you like where the Story Concept is heading! Would you like to refine anything else, explore alternative directions, or explicitly approve the concept to prepare the Universe Creation Brief?"
+              : "Your Story Concept is ready in the preview panel. Let me know if you'd like adjustments or approve when ready.";
         return {
           doneMessage: blockerText,
           messageType: "review_prompt",
@@ -3448,6 +4355,18 @@ export class CreativeDirectorOrchestrator {
                 nextCreativeState: sessionCreativeStateSchema.parse({
                   ...(session.creativeState ?? {}),
                   lastReadinessEvaluation: readinessEvaluation,
+                  ...(readinessEvaluation.noveltyEvaluation
+                    ? { lastNoveltyEvaluation: readinessEvaluation.noveltyEvaluation }
+                    : {}),
+                  ...(readinessEvaluation.creativeQuality
+                    ? { lastCreativeQuality: readinessEvaluation.creativeQuality }
+                    : {}),
+                  ...(readinessEvaluation.constraintCompliance
+                    ? { lastConstraintCompliance: readinessEvaluation.constraintCompliance }
+                    : {}),
+                  ...(readinessEvaluation.narrativeSustainability
+                    ? { lastSustainabilityEvaluation: readinessEvaluation.narrativeSustainability }
+                    : {}),
                   lastAssessmentSummary: assessment?.reasoning ?? null,
                 }),
               }
@@ -3631,7 +4550,6 @@ export class CreativeDirectorOrchestrator {
         };
       }
       case "revise_concept":
-      case "explore_alternatives":
       case "revise_universe_brief":
       case "revise_active_artifact": {
         if (
@@ -3674,8 +4592,13 @@ export class CreativeDirectorOrchestrator {
           allArtifacts: latestArtifacts,
           recentMessages,
           decisions,
+          messageId,
+          clientRequestId: userClientMessageId,
           feedback: userText,
-          requestAlternatives: actionDecision.action === "explore_alternatives",
+          requestAlternatives: false,
+          dependentSections: impactOutcome?.impactReport.impacts
+            .map((imp) => imp.targetPath)
+            .filter((field): field is string => Boolean(field)),
           ...(actionDecision.targetSection !== undefined
             ? { targetSection: actionDecision.targetSection }
             : {}),
@@ -3927,11 +4850,20 @@ export class CreativeDirectorOrchestrator {
     sessionId: string;
     userId: string;
     messageId: string;
+    clientMessageId?: string | null;
     existingDecisions?: CreationDecisionEntity[];
     stage?: CreationStage;
     outcome: TurnExecutionOutcome;
   }): Promise<void> {
-    const { sessionId, userId, messageId, existingDecisions = [], stage, outcome } = params;
+    const {
+      sessionId,
+      userId,
+      messageId,
+      clientMessageId = null,
+      existingDecisions = [],
+      stage,
+      outcome,
+    } = params;
     await this.deps.uow.runInTransaction(async (tx) => {
       const freshSession = await tx.creationSessions.findById(sessionId);
       if (!freshSession) return;
@@ -3951,6 +4883,21 @@ export class CreativeDirectorOrchestrator {
       }
 
       let latestArtifact: CreationArtifactEntity | null = null;
+      const newMutationRecords: Array<{
+        artifactId: string;
+        artifactType: CreationArtifactType;
+        revision: number;
+        previousArtifactId: null;
+        previousRevision: null;
+        mutationKind: "initial_generation";
+        reversible: boolean;
+        changeSummary: string;
+        sourceMessageId: string;
+        clientRequestId: string | null;
+        createdAt: string;
+      }> = [];
+      const nowIso = new Date().toISOString();
+
       for (const artSpec of outcome.createdArtifacts) {
         const created = await tx.creationArtifacts.createRevision({
           sessionId: freshSession.id,
@@ -3967,13 +4914,27 @@ export class CreativeDirectorOrchestrator {
           created.id,
         );
         latestArtifact = created;
+        newMutationRecords.push({
+          artifactId: created.id,
+          artifactType: created.artifactType,
+          revision: created.revision,
+          previousArtifactId: null,
+          previousRevision: null,
+          mutationKind: "initial_generation",
+          reversible: false,
+          changeSummary: artSpec.changeSummary,
+          sourceMessageId: messageId,
+          clientRequestId: clientMessageId,
+          createdAt: nowIso,
+        });
       }
+
+      const refreshedDecisions = tx.creationDecisions
+        ? await tx.creationDecisions.listBySession(freshSession.id)
+        : existingDecisions;
 
       if (tx.storyDependencies && (outcome.createdArtifacts.length > 0 || outcome.decisionUpdates.length > 0)) {
         const latestArtifacts = await tx.creationArtifacts.listLatestBySession(freshSession.id);
-        const refreshedDecisions = tx.creationDecisions
-          ? await tx.creationDecisions.listBySession(freshSession.id)
-          : existingDecisions;
         const deps = extractDeterministicStoryDependencies({
           stage: stage ?? freshSession.stage,
           artifacts: latestArtifacts,
@@ -3982,12 +4943,57 @@ export class CreativeDirectorOrchestrator {
         await tx.storyDependencies.upsertMany(freshSession.id, deps);
       }
 
+      const baseCreativeState =
+        outcome.nextCreativeState ??
+        freshSession.creativeState ??
+        sessionCreativeStateSchema.parse({});
+      let nextConsistency: ConceptConsistencyResult | undefined = undefined;
+      if (latestArtifact?.artifactType === "story_concept") {
+        const parsedConcept = storyConceptArtifactSchema.safeParse(latestArtifact.content);
+        if (parsedConcept.success) {
+          nextConsistency = validateConceptConsistency({
+            concept: parsedConcept.data,
+            conceptRevision: latestArtifact.revision,
+            decisions: refreshedDecisions,
+            creatorPreferences: baseCreativeState.creatorPreferences ?? [],
+            briefSummary: outcome.nextBrief ?? freshSession.briefSummary,
+            nowIso,
+          });
+        }
+      }
+
+      const nextCreativeState = sessionCreativeStateSchema.parse({
+        ...baseCreativeState,
+        ...(nextConsistency ? { lastConsistencyResult: nextConsistency } : {}),
+        ...(newMutationRecords.length > 0
+          ? {
+              mutationHistory: [
+                ...(baseCreativeState.mutationHistory ?? []),
+                ...newMutationRecords,
+              ].slice(-40),
+            }
+          : {}),
+        ...(latestArtifact?.artifactType === "story_concept" &&
+        baseCreativeState.alternativeSets?.some((s) => s.status === "presented")
+          ? {
+              alternativeSets: baseCreativeState.alternativeSets.map((s) =>
+                s.status === "presented" ? { ...s, status: "expired" as const, updatedAt: nowIso } : s,
+              ),
+              activeAlternativeSetId: null,
+            }
+          : {}),
+      });
+
       const sessionPatch: Partial<CreationSessionEntity> = {};
       if (outcome.nextTitle !== undefined) sessionPatch.title = outcome.nextTitle;
       if (outcome.nextStage !== undefined) sessionPatch.stage = outcome.nextStage;
       if (outcome.nextBrief !== undefined) sessionPatch.briefSummary = outcome.nextBrief;
-      if (outcome.nextCreativeState !== undefined) {
-        sessionPatch.creativeState = outcome.nextCreativeState;
+      if (
+        outcome.nextCreativeState !== undefined ||
+        newMutationRecords.length > 0 ||
+        nextConsistency !== undefined
+      ) {
+        sessionPatch.creativeState = nextCreativeState;
       }
       if (latestArtifact) sessionPatch.activeArtifactId = latestArtifact.id;
 
@@ -4031,10 +5037,19 @@ export class CreativeDirectorOrchestrator {
     recentMessages: CreationMessageEntity[];
     decisions: CreationDecisionEntity[];
     assessment: CreativeStateAssessment | null;
+    contextPackage?: CreativeContextPackage | null;
     text: string;
     intent: UserIntent;
   }): Promise<TurnExecutionOutcome> {
-    const { session, recentMessages, decisions, assessment, text, intent } = params;
+    const {
+      session,
+      recentMessages,
+      decisions,
+      assessment,
+      contextPackage = null,
+      text,
+      intent,
+    } = params;
     const explicitRejections = extractRejectedIdeaPhrases(text);
     const explicitProduction = resolveExplicitProductionPreferences({
       userText: text,
@@ -4181,18 +5196,70 @@ export class CreativeDirectorOrchestrator {
       (m) => m.role === "assistant" && m.messageType === "question",
     ).length;
 
-    let readyForConcept =
-      intent === "delegate_to_ai" ||
-      isDelegationPhrase(text) ||
-      assistantQuestionsCount >= 1 ||
-      !shouldCountAsSparselySpecified(updatedBrief, text);
+    const delegatedToAi = intent === "delegate_to_ai" || isDelegationPhrase(text);
+    const discoveryAssessment = evaluateDiscoveryAssessment({
+      messageText: text,
+      brief: updatedBrief,
+      decisions,
+      activeConcept: null,
+      delegatedToAi,
+      priorAssistantTurnCount: assistantQuestionsCount,
+      isOpenExplorationRequest: intent === "request_alternatives" || intent === "explore_alternatives",
+      recentUserTexts: recentMessages.filter((m) => m.role === "user").map((m) => m.content),
+    });
 
-    let focusedQuestion: string | undefined;
+    if (discoveryAssessment.mode === "open_exploration" && contextPackage) {
+      const openStrategy = await this.strategist.developStrategy({
+        context: contextPackage,
+        latestUserMessage: text,
+        focusArea: "open_exploration",
+        operation: "diverge",
+        requestAlternatives: true,
+      });
+      if (openStrategy.alternatives.length > 0) {
+        const altLines = openStrategy.alternatives.map(
+          (alt, idx) =>
+            `${idx + 1}. **${alt.title}** — ${alt.description} *(Narrative difference: ${alt.narrativeDifference ?? alt.narrativeEffect}${alt.tradeoffs.length ? `; Trade-off: ${alt.tradeoffs[0]}` : ""})*`,
+        );
+        return {
+          doneMessage: [
+            "**Here are distinct story possibilities we could explore:**",
+            ...altLines,
+            openStrategy.purposefulQuestion ?? "Which direction sparks your curiosity?",
+          ].join("\n\n"),
+          messageType: "question",
+          structuredPayload: {
+            creativeStrategy: openStrategy,
+            discoveryAssessment,
+            explorationOnly: true,
+          },
+          alreadyPersistedByService: false,
+          nextBrief: updatedBrief,
+          nextCreativeState: sessionCreativeStateSchema.parse({
+            ...(session.creativeState ?? {}),
+            lastDiscoveryAssessment: discoveryAssessment,
+            lastStrategy: openStrategy,
+          }),
+          decisionUpdates,
+          createdArtifacts: [],
+          analyticsEvents: [
+            {
+              eventName: "strategy_proposed",
+              stage: "idea_capture",
+              metadata: { mode: "open_exploration", count: openStrategy.alternatives.length },
+            },
+          ],
+        };
+      }
+    }
+
+    let readyForConcept = discoveryAssessment.status === "sufficient";
+    let focusedQuestion: string | undefined = discoveryAssessment.recommendedQuestion ?? undefined;
     let questionRecommendation: string | undefined;
     let questionWhyItMatters: string | undefined;
     let creativeObservation: string | undefined;
 
-    if (!readyForConcept) {
+    if (!readyForConcept && discoveryAssessment.status !== "contradictory") {
       try {
         const gapRes = await runStructuredPrompt({
           chatModel: this.deps.chatModel,
@@ -4200,6 +5267,7 @@ export class CreativeDirectorOrchestrator {
           context: {
             brief: updatedBrief,
             creativeDecisions: summarizeDecisionsForPrompt(decisions),
+            discoveryAssessment,
             priorAssistantQuestions: assistantQuestionsCount,
             latestUserMessage: text,
           },
@@ -4208,13 +5276,25 @@ export class CreativeDirectorOrchestrator {
           maxTokens: 600,
           temperature: 0.2,
         });
-        readyForConcept = gapRes.readyForConcept || assistantQuestionsCount >= 1;
-        focusedQuestion = gapRes.focusedQuestion ?? gapRes.questions[0];
+        const isStillBareStub =
+          discoveryAssessment.status === "underspecified" &&
+          !delegatedToAi &&
+          assistantQuestionsCount === 0 &&
+          text.trim().split(/\s+/).length <= 6 &&
+          !discoveryAssessment.signals.hasNarrativeHook &&
+          !discoveryAssessment.signals.hasCentralTension;
+        readyForConcept =
+          !isStillBareStub && (gapRes.readyForConcept || assistantQuestionsCount >= 2);
+        focusedQuestion = gapRes.focusedQuestion ?? gapRes.questions[0] ?? focusedQuestion;
         questionRecommendation = gapRes.recommendation;
         questionWhyItMatters = gapRes.whyItMatters;
         creativeObservation = gapRes.creativeObservation;
       } catch {
-        readyForConcept = true;
+        // NEVER fail-open when discovery assessment fails: follow deterministic discoveryAssessment!
+        readyForConcept = false;
+        focusedQuestion =
+          focusedQuestion ??
+          "What unexpected turning point or personal risk compels your protagonist to act?";
       }
     }
 
@@ -4223,12 +5303,16 @@ export class CreativeDirectorOrchestrator {
         openQuestions: [focusedQuestion],
       });
       const replyParts: string[] = [];
-      if (creativeObservation) {
+      if (discoveryAssessment.status === "contradictory") {
+        replyParts.push(
+          "Before I build the concept, I want to clarify one tension in the rules you described so we don't undermine your story's logic.",
+        );
+      } else if (creativeObservation) {
         replyParts.push(creativeObservation);
       } else if (extracted.creativePotential) {
         replyParts.push(extracted.creativePotential);
       } else {
-        replyParts.push("Great seed — this already has strong dramatic tension.");
+        replyParts.push("Great spark — I've noted the creative direction so far.");
       }
       replyParts.push(`**One focused question:** ${focusedQuestion}`);
       if (questionRecommendation) {
@@ -4238,7 +5322,7 @@ export class CreativeDirectorOrchestrator {
         replyParts.push(`*Why this matters:* ${questionWhyItMatters}`);
       }
       replyParts.push(
-        `(Or say **"you decide"** and I'll lock in my recommendation and draft the Story Concept right now.)`,
+        `(Or say **"you decide"** and I'll lock in a strong recommendation and draft the Story Concept right now.)`,
       );
       const replyContent = replyParts.join("\n\n");
 
@@ -4247,6 +5331,7 @@ export class CreativeDirectorOrchestrator {
         messageType: "question",
         structuredPayload: {
           questions: [focusedQuestion],
+          discoveryAssessment,
           ...(questionRecommendation ? { recommendation: questionRecommendation } : {}),
           ...(questionWhyItMatters ? { whyItMatters: questionWhyItMatters } : {}),
         },
@@ -4254,7 +5339,8 @@ export class CreativeDirectorOrchestrator {
         nextBrief: briefWithQuestions,
         nextCreativeState: sessionCreativeStateSchema.parse({
           ...(session.creativeState ?? {}),
-          lastAssessmentSummary: assessment?.reasoning ?? null,
+          lastDiscoveryAssessment: discoveryAssessment,
+          lastAssessmentSummary: assessment?.reasoning ?? discoveryAssessment.summary ?? null,
         }),
         decisionUpdates,
         createdArtifacts: [],
@@ -4318,6 +5404,115 @@ export class CreativeDirectorOrchestrator {
       assistantMessage = `I've drafted the Story Concept for **${generatedConcept.title}**. Review it in the panel on the right — you can edit any section directly, ask for changes in chat, or approve it to prepare your Universe Creation Brief.`;
     }
 
+    let priorSessionConcepts: PriorSessionSummary[] = [];
+    try {
+      if (typeof this.deps.repos.creationSessions.listByUser === "function") {
+        const otherSessions = await this.deps.repos.creationSessions.listByUser(session.userId, {
+          limit: 6,
+        });
+        priorSessionConcepts = otherSessions
+          .filter((s) => s.id !== session.id)
+          .map((s) => ({
+            sessionId: s.id,
+            title: s.title,
+            ...(s.briefSummary.premise ? { premise: s.briefSummary.premise } : {}),
+            ...(s.briefSummary.genre ? { genre: s.briefSummary.genre } : {}),
+            ...(s.briefSummary.protagonistConcept
+              ? { protagonistHook: s.briefSummary.protagonistConcept }
+              : {}),
+            ...(s.briefSummary.centralConflict
+              ? { centralConflict: s.briefSummary.centralConflict }
+              : {}),
+          }));
+      }
+    } catch {
+      // Optional cross-session novelty history
+    }
+
+    let refinementAttempts = session.creativeState?.refinementAttempts ?? 0;
+    const preCheckNovelty = evaluateConceptNovelty({
+      concept: generatedConcept,
+      priorSessionConcepts,
+    });
+    const preCheckQuality = evaluateCreativeQuality({
+      concept: generatedConcept,
+      novelty: preCheckNovelty,
+    });
+    const preCheckSimulatedDecisions: CreationDecisionEntity[] = [
+      ...decisions,
+      ...toSimulatedDecisionEntities(session.id, decisionUpdates, "precheck"),
+    ];
+    const preCheckConsistency = validateConceptConsistency({
+      concept: generatedConcept,
+      conceptRevision: 1,
+      decisions: preCheckSimulatedDecisions,
+      creatorPreferences: session.creativeState?.creatorPreferences ?? [],
+      briefSummary: updatedBrief,
+    });
+
+    const needsBoundedRefinement =
+      refinementAttempts < 1 &&
+      (!preCheckConsistency.valid ||
+        preCheckNovelty.familiarPatterns.length >= 2 ||
+        (preCheckNovelty.repeatedUserSessionPatterns?.length ?? 0) > 0 ||
+        preCheckQuality.overallScore < 55);
+
+    if (needsBoundedRefinement) {
+      const refinementFeedbackParts: string[] = [
+        ...preCheckConsistency.issues.filter((i) => i.severity === "error").map((i) => i.explanation),
+        ...preCheckNovelty.recommendations,
+        ...(preCheckQuality.improvementFocus ? [preCheckQuality.improvementFocus] : []),
+      ];
+      if (refinementFeedbackParts.length > 0) {
+        try {
+          refinementAttempts += 1;
+          const refinedRes = await runStructuredPrompt({
+            chatModel: this.deps.chatModel,
+            promptId: "director.concept-reviser.v1",
+            context: {
+              currentConcept: generatedConcept,
+              brief: updatedBrief,
+              creativeDecisions: summarizeDecisionsForPrompt(preCheckSimulatedDecisions),
+              rejectedDecisions: rejectedForPrompt,
+              recentMessages: recentMessages.slice(-4).map((m) => ({
+                role: m.role,
+                content: m.content.slice(0, 400),
+              })),
+              feedback: `Refine draft to sharpen originality and resolve issues while strictly honoring all established decisions: ${refinementFeedbackParts.join(" ")}`,
+              requestAlternatives: false,
+            },
+            schema: conceptGenerationOutputSchema,
+            schemaName: "director_story_concept_bounded_refinement",
+            maxTokens: 1300,
+            temperature: 0.35,
+          });
+          const candidateRefined = enforceProductionNeutralityOnConcept(
+            refinedRes.concept,
+            explicitProduction,
+          );
+          const candidateConsistency = validateConceptConsistency({
+            concept: candidateRefined,
+            conceptRevision: 1,
+            decisions: preCheckSimulatedDecisions,
+            creatorPreferences: session.creativeState?.creatorPreferences ?? [],
+            briefSummary: updatedBrief,
+          });
+          if (
+            candidateConsistency.valid ||
+            candidateConsistency.issues.filter((i) => i.severity === "error").length <=
+              preCheckConsistency.issues.filter((i) => i.severity === "error").length
+          ) {
+            generatedConcept = candidateRefined;
+            if (refinedRes.aiDecisionsProposed.length > 0) {
+              aiDecisionProposals = refinedRes.aiDecisionsProposed;
+            }
+          }
+        } catch {
+          // Single bounded pass is optional; do not fail if mock provider has no refinement turn queued.
+        }
+      }
+    }
+
     const syncedBrief = mergeCreativeBrief(updatedBrief, {
       workingTitle: generatedConcept.title,
       titleHint: generatedConcept.title,
@@ -4341,7 +5536,7 @@ export class CreativeDirectorOrchestrator {
     const userEstablishedTopics = new Set(
       decisionUpdates
         .filter((d) => d.status === "user_established" || d.status === "user_approved")
-        .map((d) => d.topic.toLowerCase()),
+        .map((d) => normalizeCanonicalDecisionTopic(d.topic)),
     );
     const conceptAiDecisions = buildDecisionUpdatesFromConcept({
       concept: generatedConcept,
@@ -4349,7 +5544,7 @@ export class CreativeDirectorOrchestrator {
       status: "ai_proposed",
       artifactRevision: 1,
       rationale: "Proposed in initial Story Concept draft",
-    }).filter((d) => !userEstablishedTopics.has(d.topic.toLowerCase()));
+    }).filter((d) => !userEstablishedTopics.has(normalizeCanonicalDecisionTopic(d.topic)));
     const safeAiProposals = filterModelDecisionUpdatesForNeutrality({
       updates: aiDecisionProposals,
       explicit: explicitProduction,
@@ -4366,12 +5561,25 @@ export class CreativeDirectorOrchestrator {
       ...toSimulatedDecisionEntities(session.id, combinedDecisionUpdates, "preview"),
     ];
 
-    const conceptReadiness = evaluateConceptReadiness({
+    const detReadiness = evaluateConceptReadiness({
       concept: generatedConcept,
       brief: syncedBrief,
       decisions: simulatedDecisionEntities,
       conceptRevision: 1,
+      priorSessionConcepts,
     });
+    const initialConsistency = validateConceptConsistency({
+      concept: generatedConcept,
+      conceptRevision: 1,
+      decisions: simulatedDecisionEntities,
+      creatorPreferences: session.creativeState?.creatorPreferences ?? [],
+      briefSummary: syncedBrief,
+    });
+    const conceptReadiness: ConceptReadinessEvaluation = {
+      ...detReadiness,
+      isReady: detReadiness.isReady && initialConsistency.valid,
+      consistencyResult: initialConsistency,
+    };
 
     return {
       doneMessage: assistantMessage,
@@ -4388,6 +5596,20 @@ export class CreativeDirectorOrchestrator {
       nextCreativeState: sessionCreativeStateSchema.parse({
         ...(session.creativeState ?? {}),
         lastReadinessEvaluation: conceptReadiness,
+        lastDiscoveryAssessment: discoveryAssessment,
+        ...(conceptReadiness.noveltyEvaluation
+          ? { lastNoveltyEvaluation: conceptReadiness.noveltyEvaluation }
+          : {}),
+        ...(conceptReadiness.creativeQuality
+          ? { lastCreativeQuality: conceptReadiness.creativeQuality }
+          : {}),
+        ...(conceptReadiness.constraintCompliance
+          ? { lastConstraintCompliance: conceptReadiness.constraintCompliance }
+          : {}),
+        ...(conceptReadiness.narrativeSustainability
+          ? { lastSustainabilityEvaluation: conceptReadiness.narrativeSustainability }
+          : {}),
+        refinementAttempts,
         lastAssessmentSummary: assessment?.reasoning ?? null,
       }),
       decisionUpdates: combinedDecisionUpdates,
@@ -4421,8 +5643,10 @@ export class CreativeDirectorOrchestrator {
     recentMessages?: CreationMessageEntity[];
     decisions?: CreationDecisionEntity[];
     messageId?: string;
+    clientRequestId?: string | null;
     feedback: string;
     requestAlternatives: boolean;
+    dependentSections?: string[];
     targetSection?: string;
     targetEntity?: string;
   }): Promise<TurnExecutionOutcome> {
@@ -4433,8 +5657,10 @@ export class CreativeDirectorOrchestrator {
       recentMessages = [],
       decisions = [],
       messageId,
+      clientRequestId = null,
       feedback,
       requestAlternatives,
+      dependentSections = [],
       targetSection,
       targetEntity,
     } = params;
@@ -4521,6 +5747,31 @@ export class CreativeDirectorOrchestrator {
     }
 
     const explicitRejections = extractRejectedIdeaPhrases(feedback);
+    const conflictCheck =
+      artifact.artifactType === "story_concept"
+        ? classifyCreativeConflicts({
+            incomingText: feedback,
+            decisions,
+            creatorPreferences: session.creativeState?.creatorPreferences ?? [],
+            currentConcept: storyConceptArtifactSchema.safeParse(artifact.content).data ?? null,
+            exclusions: session.briefSummary.contentBoundaries.exclusions,
+          })
+        : { findings: [], hasHardContradiction: false, clarifyingQuestion: null };
+
+    if (conflictCheck.hasHardContradiction && conflictCheck.clarifyingQuestion) {
+      return {
+        doneMessage: conflictCheck.clarifyingQuestion,
+        messageType: "question",
+        structuredPayload: {
+          conflictFindings: conflictCheck.findings,
+        },
+        alreadyPersistedByService: false,
+        decisionUpdates: [],
+        createdArtifacts: [],
+        analyticsEvents: [],
+      };
+    }
+
     const rejectedFormatsInTurn = detectRejectedFormatsFromText(feedback);
     const explicitProduction = resolveExplicitProductionPreferences({
       userText: feedback,
@@ -4586,6 +5837,7 @@ export class CreativeDirectorOrchestrator {
       feedback,
       requestAlternatives,
       explicitProduction,
+      ...(dependentSections.length > 0 ? { dependentSections } : {}),
       ...(targetSection !== undefined ? { targetSection } : {}),
       ...(targetEntity !== undefined ? { targetEntity } : {}),
     });
@@ -4682,6 +5934,54 @@ export class CreativeDirectorOrchestrator {
       }
     }
 
+    if (artifact.artifactType === "story_concept" && candidatePlan.patches.length > 0) {
+      try {
+        const { applyArtifactPatches } = await import("@story-engine/domain");
+        const prevConcept = storyConceptArtifactSchema.parse(artifact.content);
+        const candidateRaw = applyArtifactPatches({
+          artifactType: "story_concept",
+          baseRevision: artifact.revision,
+          currentContent: artifact.content,
+          patches: candidatePlan.patches.map((p) => ({
+            ...p,
+            targetArtifactType: "story_concept",
+            baseRevision: artifact.revision,
+          })),
+        }).content;
+        const candidateConcept = storyConceptArtifactSchema.parse(candidateRaw);
+        const candidateConsistency = validateConceptConsistency({
+          concept: candidateConcept,
+          conceptRevision: artifact.revision + 1,
+          decisions: pendingDecisions,
+          creatorPreferences: session.creativeState?.creatorPreferences ?? [],
+          briefSummary: session.briefSummary,
+          previousConcept: prevConcept,
+        });
+        if (!candidateConsistency.valid) {
+          const consistencyErrors = candidateConsistency.issues
+            .filter((i) => i.severity === "error")
+            .map((i) => `${i.explanation} ${i.suggestedResolution ?? ""}`.trim());
+          const repairedConsistency = await this.repairPatchPlanDecisionViolations({
+            promptKey,
+            session,
+            artifact,
+            recentContext,
+            decisions: pendingDecisions,
+            feedback,
+            requestAlternatives,
+            violations: consistencyErrors,
+            ...(targetSection !== undefined ? { targetSection } : {}),
+            ...(targetEntity !== undefined ? { targetEntity } : {}),
+          });
+          if (repairedConsistency && repairedConsistency.patches.length > 0) {
+            candidatePlan = repairedConsistency;
+          }
+        }
+      } catch {
+        // Let applyRevisionPatchesWithRecovery handle patch validation recovery cleanly.
+      }
+    }
+
     const applied = await this.applyRevisionPatchesWithRecovery({
       session,
       artifact,
@@ -4689,6 +5989,8 @@ export class CreativeDirectorOrchestrator {
       patchPlan: candidatePlan,
       recentContext,
       feedback,
+      ...(messageId !== undefined ? { sourceMessageId: messageId } : {}),
+      clientRequestId,
       ...(targetSection !== undefined ? { targetSection } : {}),
       ...(targetEntity !== undefined ? { targetEntity } : {}),
     });
@@ -4743,6 +6045,7 @@ export class CreativeDirectorOrchestrator {
       ...candidatePlan.decisionUpdates,
     ];
     let nextReadiness: ConceptReadinessEvaluation | null = null;
+    let conceptConsistency: ConceptConsistencyResult | null = null;
     const analyticsEvents: TurnExecutionOutcome["analyticsEvents"] = [
       {
         eventName: "revision_requested",
@@ -4758,12 +6061,26 @@ export class CreativeDirectorOrchestrator {
         const refreshedDecisions = this.deps.repos.creationDecisions
           ? await this.deps.repos.creationDecisions.listBySession(session.id)
           : pendingDecisions;
-        nextReadiness = evaluateConceptReadiness({
+        const detReadiness = evaluateConceptReadiness({
           concept: parsedConcept.data,
           brief: patched.session.briefSummary,
           decisions: refreshedDecisions,
           conceptRevision: patched.artifact.revision,
         });
+        conceptConsistency =
+          patched.session.creativeState?.lastConsistencyResult ??
+          validateConceptConsistency({
+            concept: parsedConcept.data,
+            conceptRevision: patched.artifact.revision,
+            decisions: refreshedDecisions,
+            creatorPreferences: patched.session.creativeState?.creatorPreferences ?? [],
+            briefSummary: patched.session.briefSummary,
+          });
+        nextReadiness = {
+          ...detReadiness,
+          isReady: detReadiness.isReady && conceptConsistency.valid,
+          consistencyResult: conceptConsistency,
+        };
         analyticsEvents.push({
           eventName: "concept_readiness_evaluated",
           stage: patched.session.stage,
@@ -4776,11 +6093,19 @@ export class CreativeDirectorOrchestrator {
       }
     }
 
+    const consistencyWarnings = (conceptConsistency?.issues ?? [])
+      .filter((issue) => issue.severity === "error")
+      .map((issue) => issue.explanation);
+    const summaryWithWarnings =
+      consistencyWarnings.length > 0
+        ? `${summary}\n\nNotice: ${consistencyWarnings.join(" ")}`
+        : summary;
+
     const finalSummary =
       artifact.artifactType === "universe_creation_brief" &&
-      !/are you ready for me to build this universe\??/i.test(summary)
-        ? `${summary}\n\nAre you ready for me to build this universe?`
-        : summary;
+      !/are you ready for me to build this universe\??/i.test(summaryWithWarnings)
+        ? `${summaryWithWarnings}\n\nAre you ready for me to build this universe?`
+        : summaryWithWarnings;
 
     return {
       doneMessage: finalSummary,
@@ -4791,22 +6116,20 @@ export class CreativeDirectorOrchestrator {
         artifactType: patched.artifact.artifactType,
         revision: patched.artifact.revision,
         ...(nextReadiness ? { readinessEvaluation: nextReadiness } : {}),
+        ...(conceptConsistency ? { conceptConsistency } : {}),
         ...(artifact.artifactType === "universe_creation_brief"
           ? { awaitingExplicitUniverseAuthorization: true }
           : {}),
       },
       alreadyPersistedByService: false,
-      ...(nextReadiness || artifact.artifactType === "universe_creation_brief"
-        ? {
-            nextCreativeState: sessionCreativeStateSchema.parse({
-              ...(patched.session.creativeState ?? {}),
-              ...(nextReadiness ? { lastReadinessEvaluation: nextReadiness } : {}),
-              ...(artifact.artifactType === "universe_creation_brief"
-                ? { activeUniverseBriefRevision: patched.artifact.revision }
-                : {}),
-            }),
-          }
-        : {}),
+      nextCreativeState: sessionCreativeStateSchema.parse({
+        ...(patched.session.creativeState ?? {}),
+        ...(nextReadiness ? { lastReadinessEvaluation: nextReadiness } : {}),
+        ...(conceptConsistency ? { lastConsistencyResult: conceptConsistency } : {}),
+        ...(artifact.artifactType === "universe_creation_brief"
+          ? { activeUniverseBriefRevision: patched.artifact.revision }
+          : {}),
+      }),
       decisionUpdates: extraDecisionUpdates,
       createdArtifacts: [],
       analyticsEvents,
@@ -4938,6 +6261,7 @@ export class CreativeDirectorOrchestrator {
     feedback: string;
     requestAlternatives: boolean;
     explicitProduction?: ExplicitProductionPreferences;
+    dependentSections?: string[];
     targetSection?: string;
     targetEntity?: string;
   }): Promise<z.infer<typeof feedbackToPatchOutputSchema>> {
@@ -4950,6 +6274,7 @@ export class CreativeDirectorOrchestrator {
       feedback,
       requestAlternatives,
       explicitProduction,
+      dependentSections = [],
       targetSection,
       targetEntity,
     } = params;
@@ -4994,6 +6319,7 @@ export class CreativeDirectorOrchestrator {
             .map((d) => d.value),
           recentMessages: recentContext,
           feedback,
+          dependentSections,
           targetSection,
           targetEntity,
         },
@@ -5029,6 +6355,8 @@ export class CreativeDirectorOrchestrator {
     patchPlan: z.infer<typeof feedbackToPatchOutputSchema>;
     recentContext: Array<{ role: string; content: string }>;
     feedback: string;
+    sourceMessageId?: string;
+    clientRequestId?: string | null;
     targetSection?: string;
     targetEntity?: string;
   }): Promise<
@@ -5046,6 +6374,8 @@ export class CreativeDirectorOrchestrator {
       patchPlan,
       recentContext,
       feedback,
+      sourceMessageId,
+      clientRequestId = null,
       targetSection,
       targetEntity,
     } = params;
@@ -5075,7 +6405,14 @@ export class CreativeDirectorOrchestrator {
           patches: normalizedPatches,
           changeSummary: patchPlan.summary,
         },
-        { sourceMode: "ai_revision" },
+        {
+          sourceMode: "ai_revision",
+          mutationKind: "ai_revision",
+          ...(targetSection !== undefined ? { targetSection } : {}),
+          ...(sourceMessageId !== undefined ? { sourceMessageId } : {}),
+          clientRequestId,
+          supersedeProtectedDecisions: true,
+        },
       );
       return { ok: true, patched, summary: patchPlan.summary };
     } catch (patchErr) {
@@ -5150,7 +6487,14 @@ export class CreativeDirectorOrchestrator {
             patches: normalizePatches(recoveredPlan.patches),
             changeSummary: recoveredPlan.summary,
           },
-          { sourceMode: "ai_revision" },
+          {
+            sourceMode: "ai_revision",
+            mutationKind: "ai_revision",
+            ...(targetSection !== undefined ? { targetSection } : {}),
+            ...(sourceMessageId !== undefined ? { sourceMessageId } : {}),
+            clientRequestId,
+            supersedeProtectedDecisions: true,
+          },
         );
         return { ok: true, patched, summary: recoveredPlan.summary };
       } catch (recoveryErr) {
@@ -5730,10 +7074,11 @@ export class CreativeDirectorOrchestrator {
         maxTokens: 900,
         temperature: 0.35,
       });
-      reply = generated.reply;
+      reply = sanitizeUserFacingResponse(generated.reply);
     } catch {
       // Keep fallback
     }
+    reply = sanitizeUserFacingResponse(reply);
 
     await this.deps.uow.runInTransaction(async (tx) => {
       await tx.creationMessages.create({

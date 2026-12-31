@@ -102,6 +102,7 @@ export const userIntentSchema = z.enum([
   "request_change",
   "give_feedback",
   "revise_concept",
+  "undo",
   "approve",
   "authorize_universe_creation",
   "ask_question",
@@ -109,6 +110,7 @@ export const userIntentSchema = z.enum([
   "ask_explanation",
   "request_alternatives",
   "explore_alternatives",
+  "apply_alternative",
   "explore_concept",
   "request_critique",
   "propose_alternative",
@@ -209,6 +211,8 @@ export const directorActionSchema = z.enum([
   "ask_question",
   "develop_concept",
   "revise_concept",
+  "undo_last_change",
+  "apply_selected_alternative",
   "present_concept_review",
   "prepare_universe_brief",
   "revise_universe_brief",
@@ -239,6 +243,121 @@ export const conceptReadinessIssueSchema = z.object({
 });
 export type ConceptReadinessIssue = z.infer<typeof conceptReadinessIssueSchema>;
 
+export const conceptConsistencySeveritySchema = z.enum(["error", "warning"]);
+export type ConceptConsistencySeverity = z.infer<typeof conceptConsistencySeveritySchema>;
+
+export const conceptConsistencyIssueSchema = z.object({
+  code: nonEmptyStringSchema.max(100),
+  severity: conceptConsistencySeveritySchema,
+  fields: z.array(nonEmptyStringSchema.max(80)).min(1),
+  explanation: nonEmptyStringSchema.max(1000),
+  suggestedResolution: z.string().trim().max(1000).optional(),
+});
+export type ConceptConsistencyIssue = z.infer<typeof conceptConsistencyIssueSchema>;
+
+export const conceptConsistencyResultSchema = z.object({
+  valid: z.boolean(),
+  conceptRevision: z.number().int().positive().optional(),
+  issues: z.array(conceptConsistencyIssueSchema).default([]),
+  checkedAt: z.string().optional(),
+});
+export type ConceptConsistencyResult = z.infer<typeof conceptConsistencyResultSchema>;
+
+export const discoveryStatusSchema = z.enum([
+  "sufficient",
+  "underspecified",
+  "contradictory",
+  "uncertain",
+]);
+export type DiscoveryStatus = z.infer<typeof discoveryStatusSchema>;
+
+export const discoveryModeSchema = z.enum([
+  "guided_discovery",
+  "open_exploration",
+  "concept_development",
+]);
+export type DiscoveryMode = z.infer<typeof discoveryModeSchema>;
+
+export const discoverySignalsSchema = z.object({
+  hasGenre: z.boolean().default(false),
+  hasTone: z.boolean().default(false),
+  hasSetting: z.boolean().default(false),
+  hasCharacter: z.boolean().default(false),
+  hasNarrativeHook: z.boolean().default(false),
+  hasCentralTension: z.boolean().default(false),
+  hasDramaticQuestion: z.boolean().default(false),
+  hasStoryEngine: z.boolean().default(false),
+});
+export type DiscoverySignals = z.infer<typeof discoverySignalsSchema>;
+
+export const discoveryAssessmentSchema = z.object({
+  status: discoveryStatusSchema,
+  mode: discoveryModeSchema.optional(),
+  confidence: z.number().min(0).max(1),
+  signals: discoverySignalsSchema,
+  missingCriticalSignals: z.array(nonEmptyStringSchema.max(80)).default([]),
+  recommendedQuestion: z.string().trim().max(800).nullable().optional(),
+  summary: z.string().trim().max(600).optional(),
+});
+export type DiscoveryAssessment = z.infer<typeof discoveryAssessmentSchema>;
+
+export const creativeConflictKindSchema = z.enum([
+  "hard_contradiction",
+  "soft_tension",
+  "preference_change",
+  "explicit_override",
+]);
+export type CreativeConflictKind = z.infer<typeof creativeConflictKindSchema>;
+
+export const creativeConflictFindingSchema = z.object({
+  kind: creativeConflictKindSchema,
+  topic: nonEmptyStringSchema.max(120),
+  existingValue: z.string().trim().max(1000),
+  incomingValue: z.string().trim().max(1000),
+  explanation: nonEmptyStringSchema.max(1000),
+  clarifyingQuestion: z.string().trim().max(800).optional(),
+});
+export type CreativeConflictFinding = z.infer<typeof creativeConflictFindingSchema>;
+
+export const conceptNoveltyEvaluationSchema = z.object({
+  distinctivenessScore: z.number().min(0).max(100),
+  familiarPatterns: z.array(nonEmptyStringSchema.max(500)).default([]),
+  distinctiveElements: z.array(nonEmptyStringSchema.max(500)).default([]),
+  opportunities: z.array(nonEmptyStringSchema.max(500)).default([]),
+  recommendations: z.array(nonEmptyStringSchema.max(600)).default([]),
+  repeatedUserSessionPatterns: z.array(nonEmptyStringSchema.max(500)).optional(),
+  evaluatedAt: z.string().optional(),
+});
+export type ConceptNoveltyEvaluation = z.infer<typeof conceptNoveltyEvaluationSchema>;
+
+export const creativeQualityEvaluationSchema = z.object({
+  hookStrength: z.number().min(0).max(100),
+  protagonistAgency: z.number().min(0).max(100),
+  conflictSpecificity: z.number().min(0).max(100),
+  thematicCoherence: z.number().min(0).max(100),
+  overallScore: z.number().min(0).max(100),
+  strengths: z.array(nonEmptyStringSchema.max(500)).default([]),
+  weaknesses: z.array(nonEmptyStringSchema.max(500)).default([]),
+  improvementFocus: z.string().trim().max(600).nullable().optional(),
+});
+export type CreativeQualityEvaluation = z.infer<typeof creativeQualityEvaluationSchema>;
+
+export const constraintComplianceEvaluationSchema = z.object({
+  compliant: z.boolean(),
+  violations: z.array(nonEmptyStringSchema.max(600)).default([]),
+  honoredConstraints: z.array(nonEmptyStringSchema.max(400)).default([]),
+});
+export type ConstraintComplianceEvaluation = z.infer<typeof constraintComplianceEvaluationSchema>;
+
+export const narrativeSustainabilityEvaluationSchema = z.object({
+  fit: z.enum(["continuing_series", "limited_series", "standalone", "undetermined"]),
+  rationale: nonEmptyStringSchema.max(1000),
+  storyEngineStrength: z.enum(["strong", "moderate", "thin"]),
+  seriesExpansionPaths: z.array(nonEmptyStringSchema.max(500)).default([]),
+  standaloneClosureNotes: z.string().trim().max(600).optional(),
+});
+export type NarrativeSustainabilityEvaluation = z.infer<typeof narrativeSustainabilityEvaluationSchema>;
+
 export const conceptReadinessEvaluationSchema = z.object({
   isReady: z.boolean(),
   readinessScore: z.number().min(0).max(100).optional(),
@@ -248,6 +367,11 @@ export const conceptReadinessEvaluationSchema = z.object({
   recommendedNextAction: directorActionSchema.default("present_concept_review"),
   evaluatedAt: z.string().optional(),
   conceptRevision: z.number().int().positive().optional(),
+  consistencyResult: conceptConsistencyResultSchema.optional(),
+  creativeQuality: creativeQualityEvaluationSchema.optional(),
+  constraintCompliance: constraintComplianceEvaluationSchema.optional(),
+  noveltyEvaluation: conceptNoveltyEvaluationSchema.optional(),
+  narrativeSustainability: narrativeSustainabilityEvaluationSchema.optional(),
 });
 export type ConceptReadinessEvaluation = z.infer<typeof conceptReadinessEvaluationSchema>;
 
@@ -322,8 +446,70 @@ export const creativeAlternativeSchema = z.object({
   description: nonEmptyStringSchema.max(1500),
   narrativeEffect: nonEmptyStringSchema.max(1000),
   tradeoffs: z.array(nonEmptyStringSchema.max(500)).default([]),
+  premise: z.string().trim().max(1500).optional(),
+  narrativeDifference: z.string().trim().max(1000).optional(),
+  protagonistMotivation: z.string().trim().max(600).optional(),
+  centralDramaticQuestion: z.string().trim().max(600).optional(),
+  coreConflict: z.string().trim().max(800).optional(),
+  strengths: z.array(nonEmptyStringSchema.max(500)).optional(),
+  storyPossibilities: z.array(nonEmptyStringSchema.max(500)).optional(),
 });
 export type CreativeAlternative = z.infer<typeof creativeAlternativeSchema>;
+
+export const alternativeSetStatusSchema = z.enum([
+  "presented",
+  "selected",
+  "dismissed",
+  "expired",
+]);
+export type AlternativeSetStatus = z.infer<typeof alternativeSetStatusSchema>;
+
+export const alternativeSetSchema = z.object({
+  id: nonEmptyStringSchema.max(120),
+  sessionId: uuidSchema,
+  baseArtifactId: uuidSchema,
+  baseRevision: z.number().int().positive(),
+  targetSection: z.string().trim().max(120).nullable().optional(),
+  focusArea: z.string().trim().max(200).optional(),
+  status: alternativeSetStatusSchema.default("presented"),
+  selectedAlternativeId: nonEmptyStringSchema.max(80).nullable().optional(),
+  appliedRevision: z.number().int().positive().nullable().optional(),
+  sourceMessageId: uuidSchema.nullable().optional(),
+  alternatives: z.array(creativeAlternativeSchema).default([]),
+  createdAt: z.string(),
+  updatedAt: z.string().optional(),
+});
+export type AlternativeSet = z.infer<typeof alternativeSetSchema>;
+
+export const artifactMutationKindSchema = z.enum([
+  "initial_generation",
+  "direct_user",
+  "ai_revision",
+  "apply_alternative",
+  "change_plan",
+  "arc_restructure",
+  "undo",
+]);
+export type ArtifactMutationKind = z.infer<typeof artifactMutationKindSchema>;
+
+export const artifactMutationRecordSchema = z.object({
+  artifactId: uuidSchema,
+  artifactType: creationArtifactTypeSchema,
+  revision: z.number().int().positive(),
+  previousArtifactId: uuidSchema.nullable().default(null),
+  previousRevision: z.number().int().positive().nullable().default(null),
+  mutationKind: artifactMutationKindSchema,
+  reversible: z.boolean().default(true),
+  targetSection: z.string().trim().max(120).nullable().optional(),
+  undoneByRevision: z.number().int().positive().nullable().optional(),
+  restoresRevision: z.number().int().positive().nullable().optional(),
+  previousBriefSummary: z.record(z.unknown()).nullable().optional(),
+  changeSummary: z.string().trim().max(500).nullable().optional(),
+  sourceMessageId: uuidSchema.nullable().optional(),
+  clientRequestId: z.string().trim().max(128).nullable().optional(),
+  createdAt: z.string(),
+});
+export type ArtifactMutationRecord = z.infer<typeof artifactMutationRecordSchema>;
 
 export const creativeCritiqueNoteSchema = z.object({
   dimension: z.string().trim().max(120),
@@ -491,6 +677,16 @@ export const sessionCreativeStateSchema = z.object({
   lastExplanationTopic: storyExplanationTopicSchema.nullable().optional(),
   pendingArcApprovalFormatPrompt: pendingArcApprovalFormatPromptSchema.nullable().optional(),
   pendingEpisodeFormatPrompt: pendingEpisodeFormatPromptSchema.nullable().optional(),
+  alternativeSets: z.array(alternativeSetSchema).optional(),
+  activeAlternativeSetId: z.string().trim().max(120).nullable().optional(),
+  mutationHistory: z.array(artifactMutationRecordSchema).optional(),
+  lastConsistencyResult: conceptConsistencyResultSchema.nullable().optional(),
+  lastDiscoveryAssessment: discoveryAssessmentSchema.nullable().optional(),
+  lastNoveltyEvaluation: conceptNoveltyEvaluationSchema.nullable().optional(),
+  lastCreativeQuality: creativeQualityEvaluationSchema.nullable().optional(),
+  lastConstraintCompliance: constraintComplianceEvaluationSchema.nullable().optional(),
+  lastSustainabilityEvaluation: narrativeSustainabilityEvaluationSchema.nullable().optional(),
+  refinementAttempts: z.number().int().nonnegative().optional(),
 });
 export type SessionCreativeState = z.infer<typeof sessionCreativeStateSchema>;
 
@@ -826,8 +1022,30 @@ export type CreateCreationSessionRequest = z.infer<typeof createCreationSessionR
 export const sendCreationMessageRequestSchema = z.object({
   content: nonEmptyStringSchema.max(8000),
   clientMessageId: z.string().trim().min(1).max(128).optional(),
+  selectedAlternative: z
+    .object({
+      alternativeSetId: nonEmptyStringSchema.max(120),
+      alternativeId: nonEmptyStringSchema.max(80),
+      expectedRevision: z.number().int().positive().optional(),
+    })
+    .optional(),
 });
 export type SendCreationMessageRequest = z.infer<typeof sendCreationMessageRequestSchema>;
+
+export const selectAlternativeRequestSchema = z.object({
+  alternativeSetId: nonEmptyStringSchema.max(120),
+  alternativeId: nonEmptyStringSchema.max(80),
+  expectedRevision: z.number().int().positive().optional(),
+  clientMessageId: z.string().trim().min(1).max(128).optional(),
+});
+export type SelectAlternativeRequest = z.infer<typeof selectAlternativeRequestSchema>;
+
+export const undoCreationMutationRequestSchema = z.object({
+  expectedRevision: z.number().int().positive().optional(),
+  confirmApprovedOverride: z.boolean().optional(),
+  clientMessageId: z.string().trim().min(1).max(128).optional(),
+});
+export type UndoCreationMutationRequest = z.infer<typeof undoCreationMutationRequestSchema>;
 
 export const patchCreationArtifactRequestSchema = z
   .object({
@@ -959,6 +1177,11 @@ export const creationSessionDetailSchema = z.object({
   changePlans: z.array(storyChangePlanSchema).optional(),
   conversationSummary: conversationSummarySchema.nullable().optional(),
   creatorPreferences: z.array(creatorPreferenceSchema).optional(),
+  activeAlternativeSet: alternativeSetSchema.nullable().optional(),
+  alternativeSets: z.array(alternativeSetSchema).optional(),
+  conceptConsistency: conceptConsistencyResultSchema.nullable().optional(),
+  discoveryAssessment: discoveryAssessmentSchema.nullable().optional(),
+  noveltyEvaluation: conceptNoveltyEvaluationSchema.nullable().optional(),
 });
 export type CreationSessionDetail = z.infer<typeof creationSessionDetailSchema>;
 

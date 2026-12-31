@@ -1,1037 +1,1085 @@
-# Project S --- Conversational Story Creation Improvement Plan
+# Project S — Creative Director: Reliability, Creative Intelligence & Quality Improvements
 
-## Purpose
+You are working on **Project S**, an AI-powered storytelling platform. Your task is to improve the existing Creative Director workflow across three milestones:
 
-Implement an AI-guided, chat-first story creation experience **on top of
-the current application**. This is an incremental improvement, not a
-rewrite.
+1. **Milestone 1 — Workflow Reliability and State Integrity**
+2. **Milestone 2 — Creative Intelligence and Discovery**
+3. **Milestone 3 — Creative Quality, Originality, and Evaluation**
 
-The application already has three domain workflows: 1. Universe creation 2. Story arc generation 3. Episode generation
+You must inspect the existing codebase, understand the current implementation, and implement these improvements without unnecessarily rewriting the architecture.
 
-**Preserve and reuse these workflows.** Add a conversational experience
-and a Creative Director orchestration layer that guides users through
-them. The new layer collects intent, manages conversation and review
-checkpoints, prepares inputs, invokes the existing workflows, and
-presents results. It must not duplicate their generation logic.
-
-## Product principle
-
-**The AI does the creative work; the user makes the creative
-decisions.**
-
-A user should be able to describe an idea in natural language,
-collaborate with the AI to develop it, review and edit generated
-artifacts, approve the universe and arc, and automatically receive a
-first episode. Do not require users to configure world rules, character
-attributes, narrative milestones, episode roadmaps, word counts, WPM, or
-other technical settings.
-
-## Non-goals
-
-- Do not rebuild the application.
-- Do not replace, duplicate, or casually refactor the existing
-  Universe, Arc, or Episode workflows.
-- Do not create duplicate domain models where existing models already
-  represent the data.
-- Do not force a long questionnaire or ask questions whose answers can
-  safely be inferred.
-- Do not allow the AI to silently mutate canonical data.
-- Do not use one unbounded agent for the entire journey.
-- Keep existing manual forms available as an optional Advanced/Manual
-  mode if practical; make conversational creation the default.
+This is an implementation task, not merely a code review or implementation proposal. Make the actual code changes, add tests, run relevant test suites, and report what was completed.
 
 ---
 
-# 1. Target experience
+# 1. Existing Architecture — Preserve and Improve
 
-Create a **Story Creation Studio** with a chat interface and a live
-artifact preview.
+The existing Creative Director is built around:
 
-### User journey
+- LangGraph-based conversational orchestration.
+- `CreativeDirectorOrchestrator` with its adaptive 10-node graph.
+- `CreativeStrategist` for creative discovery, critique, alternatives, and recommendations.
+- `ChangeImpactAnalyzer` for downstream narrative dependency analysis.
+- `StoryExplanationEngine` for contextual explanations.
+- `CreativeContextBuilder` for conversation history, creator preferences, and memory.
+- `ArcIntelligenceDirector` for structural arc changes.
+- `CreationSessionService` for artifact revisions and decision persistence.
+- `StoryChangePlan` for human-approved structural changes.
+- PostgreSQL-backed persistence and BullMQ workers.
 
-1.  **Share an idea:** user describes a premise, character, scene,
-    world, feeling, or asks the AI to surprise them.
-2.  **Develop the concept:** AI extracts intent, proposes creative
-    directions, asks only important questions, and creates a concept
-    draft.
-3.  **Review the concept:** user approves, gives natural-language
-    feedback, or directly edits sections.
-4.  **Build the universe:** invoke the existing Universe workflow; show
-    world foundation, characters, and relationships at meaningful review
-    checkpoints.
-5.  **Approve the universe:** use the existing approval/canonicalization
-    mechanism.
-6.  **Create the story arc:** invoke the existing Arc workflow using the
-    approved universe and concept; show conflict, character journeys,
-    mysteries, and episode roadmap.
-7.  **Approve the arc:** use the existing approval mechanism.
-8.  **Generate the first episode:** automatically invoke the existing
-    Episode workflow. Do not send the user to another configuration
-    form.
-9.  **Review and listen:** show the episode, support targeted
-    improvements, and use existing episode approval/memory-proposal
-    behavior.
-10. **Continue:** provide an ongoing Story Director experience after the
-    onboarding flow is stable.
+Important existing implementation areas include:
 
-The conversation should feel continuous even though the application
-advances through internal stages.
+- `apps/worker/src/workflows/creative-director.ts`
+- `apps/worker/src/workflows/director/creative-strategist.ts`
+- `apps/worker/src/workflows/director/story-explanation-engine.ts`
+- `apps/worker/src/workflows/director/change-impact-analyzer.ts`
+- `apps/worker/src/workflows/director/creative-context-builder.ts`
+- `packages/domain/src/services/creation-session-service.ts`
+- `packages/domain/src/rules/creation-state-machine.ts`
+- `packages/contracts/src/creation.ts`
+- `packages/ai/src/prompts/registry.ts`
+- `apps/web/src/components/studio/ChatTimeline.tsx`
 
-### Example first interaction
+These are starting points, not an exhaustive file list. Inspect the repository to identify the actual current files and dependencies before editing.
 
-Assistant: \> Let's create something interesting. Tell me whatever is on
-your mind. It could be a story idea, a character, a situation, a world,
-or even just a feeling. We'll figure out the rest together.
+## Important architectural rules
 
-Optional prompt suggestions: - "I want a psychological thriller with an
-unexpected twist." - "Imagine a world where people can hear the thoughts
-of the dead." - "I have a character in mind but no story yet." -
-"Surprise me with something original."
+1. Do not replace the existing LangGraph architecture.
+2. Do not introduce unnecessary new agents.
+3. Reuse existing services and domain logic wherever possible.
+4. Keep deterministic business rules outside LLM prompts.
+5. Do not allow an LLM to bypass authorization, approval, or mutation rules.
+6. Preserve existing API contracts unless a change is necessary.
+7. If a schema change is required, create the appropriate database migration.
+8. Maintain compatibility with existing sessions and persisted artifacts.
+9. Do not silently discard existing user decisions, rejected directions, or creator preferences.
+10. Do not report a feature as implemented unless its backend behavior, persistence, and UI integration have been verified.
 
-The user might say: \> I want a suspenseful story about a person who can
-hear dead people. One day, he hears someone who is supposedly dead, but
-that person is actually alive.
-
-This is enough to start. Do not immediately ask for genre, duration,
-audience, setting, protagonist, and other form fields.
+Before implementation, inspect the relevant code paths and write a short implementation checklist identifying existing code to reuse, code to modify, and any missing infrastructure.
 
 ---
 
-# 2. UX requirements
+# MILESTONE 1 — WORKFLOW RELIABILITY AND STATE INTEGRITY
 
-## 2.1 Story Creation Studio
+This milestone has the highest priority.
 
-Use the current frontend framework, routing, authentication, UI
-components, state management, and API conventions.
+The objective is to make the Creative Director reliably understand requests, route them to the correct capability, preserve canonical story state, and execute mutations safely.
 
-Suggested layout: - Main area: conversation. - Secondary panel: current
-creative artifact / live preview. - Header: creation title and current
-stage. - Composer: natural-language input. - Contextual actions:
-approve, revise, suggest alternatives, edit, continue.
+## 1.1 Fix Creative Director routing
 
-On smaller screens, show the artifact in a drawer, tab, or full-screen
-panel.
+Inspect:
 
-The initial screen must accept free-form text. Example prompts are
-optional suggestions, not required choices.
+- `CreativeDirectorOrchestrator.processTurn`
+- `assessTurnCreativeState`
+- `decideNextDirectorAction`
+- Conditional graph edges
+- `executeDirectorAction`
+- `executeActionForTurn`
 
-## 2.2 Conversation behavior
+Currently, some intents are recognized but routed to the wrong execution path.
 
-- Persist conversation history and creation progress.
-- Support multi-turn conversation and streaming if the existing
-  infrastructure supports it.
-- Show clear generation/progress states.
-- Resume after refresh, reconnect, or a later session.
-- Ask one meaningful question at a time by default.
-- Ask only when the answer can materially change the creative result.
-- If the user says "you decide", "surprise me", or similar, use
-  sensible creative judgment instead of asking more questions.
-- Detect when enough information exists and proceed.
-- Preserve explicit user constraints and previously accepted
-  decisions.
+In particular:
 
-## 2.3 Natural-language feedback and direct editing
+- `explore_alternatives` is missing from the strategy branch in the graph.
+- Alternative exploration in `concept_review` can fall through to artifact revision.
+- This causes unwanted artifact mutations and missing alternative payloads.
 
-Every reviewable artifact must support both: 1. Conversational feedback,
-e.g. "Make the setting a small coastal town." 2. Direct editing in the
-artifact preview.
+Implement correct routing for:
 
-Direct edits must be validated and saved as a new draft revision (or use
-the existing versioning mechanism). The Creative Director must see the
-edited revision on the next turn.
+| User intent | Expected operation |
+|---|---|
+| Request critique | CreativeStrategist critique |
+| Explore alternatives | CreativeStrategist alternatives |
+| Explore hypothetical | Non-mutating hypothetical analysis |
+| Apply selected alternative | Explicitly apply selected alternative |
+| Explain a creative decision | StoryExplanationEngine |
+| Revise concept | Concept revision pipeline |
+| Undo last change | Deterministic revision restoration |
+| Discover story direction | Discovery workflow |
+| Approve concept | Existing approval gate |
 
-Examples of natural-language feedback: - "Make it darker." - "Give the
-protagonist a younger sister." - "I don't want the audience to know this
-yet." - "Keep the world realistic; the supernatural part should remain
-ambiguous." - "Combine the first and third options." - "Looks good. Move
-forward." - "You decide the remaining details."
+Ensure the graph routes these operations correctly at every relevant creation stage.
 
-When one section changes, preserve other accepted sections. Do not
-regenerate the entire artifact unless necessary.
+Do not use artifact revision handlers for operations that should not modify artifacts.
 
-## 2.4 Review checkpoints
+## 1.2 Separate creative exploration from artifact mutation
 
-Do not ask the user to approve every paragraph or minor detail. Use
-meaningful checkpoints:
+This is a critical requirement.
 
----
+Currently, alternative exploration and concept revision are too tightly coupled.
 
-Checkpoint Review content
+Implement two separate operations:
 
----
+**Operation A: Explore alternatives**
 
-Concept Premise, hook, tone, themes,
-protagonist direction
+- Call `CreativeStrategist`.
+- Generate 2–3 meaningful alternative directions.
+- Persist the exploration result independently of the story concept.
+- Do not create a new story concept revision.
+- Do not modify `creationDecisions`.
+- Return a structured response that the frontend can render.
 
-World foundation Setting, rules, important
-locations, history
+**Operation B: Apply a selected alternative**
 
-Characters Main cast, motivations, secrets,
-character journeys
+When the creator selects an option:
 
-Universe summary Complete universe bible and
-consistency summary
+- Resolve the exact alternative from the previously presented alternative set.
+- Verify it belongs to the current session and active concept revision.
+- Verify it has not expired or already been applied.
+- Generate a revision plan for the selected alternative.
+- Analyze narrative dependencies.
+- Apply the necessary changes.
+- Reconcile creative decisions.
+- Validate the resulting concept.
+- Persist a new artifact revision.
 
-Story arc Conflict, stakes, character
-journeys, mysteries, episode
-roadmap
+An alternative should not be applied simply because the user says "Apply option two" if the system cannot reliably resolve which option was previously presented.
 
-First episode Episode content, format,
-continuity, listening experience
------------------------------------------------------------------------
+Introduce an appropriate typed structure, adapting it to the existing contracts:
 
-Main characters and major world decisions should be reviewable
-individually. Minor supporting characters and low-impact details can be
-generated in batches and included in a summary.
-
-Allow users to revisit earlier sections before final universe or arc
-approval.
-
-## 2.5 Artifact preview
-
-Render structured artifacts rather than relying only on long chat
-messages.
-
-Support these logical artifact types: - `story_concept` -
-`world_foundation` - `character_collection` - `relationship_overview` -
-`universe_summary` - `story_arc` - `episode_roadmap` - `episode_draft`
-
-Each artifact should expose title, revision, status, structured content,
-edit/approve/revise actions, and provenance (`user`, `ai`, or `mixed`).
-Reuse existing domain records wherever possible; do not create a second
-canonical copy just for the UI.
-
----
-
-# 3. Architecture: Creative Director orchestration layer
-
-Add a **Creative Director** layer. It coordinates the user's
-conversation and the existing domain workflows.
-
-Responsibilities: 1. Load the creation session and conversation context. 2. Identify the current stage. 3. Classify the latest user message. 4.
-Load the active draft artifact and relevant domain context. 5. Decide
-whether to ask one focused question, generate/revise an artifact, or
-advance. 6. Invoke the appropriate existing workflow. 7. Persist
-messages, stage changes, job references, and artifact revisions. 8.
-Return structured data for chat and artifact preview.
-
-### Logical architecture
-
-```text
-Story Creation Studio (chat + artifact preview)
-                    |
-                    v
-          Creation Session API
-                    |
-                    v
-             Creative Director
-             /       |       \
-      Intent      Review     Stage /
-      Analysis    & Patch    State Manager
-          |
-          v
-    Story Concept Draft
-          |
-          v
- Existing Universe Workflow
-          |
-          v
- Universe Review / Approval
-          |
-          v
- Existing Arc Workflow
-          |
-          v
- Arc Review / Approval
-          |
-          v
- Existing Episode Workflow
-          |
-          v
- Episode Review / Approval
-```
-
-The Shared Story Memory and Continuity Engine remains a shared
-subsystem, not a replacement workflow.
-
-## 3.1 Stateful orchestration
-
-Use the current LangGraph setup if the existing workflows already use
-LangGraph. Reuse the current checkpointer and persistence conventions.
-Do not introduce another orchestration framework.
-
-Possible logical nodes: - `loadCreationSession` -
-`loadConversationContext` - `classifyUserMessage` -
-`loadCurrentArtifact` - `resolveUserIntent` - `analyzeCreativeGaps` -
-`decideNextAction` - `generateOrReviseConcept` -
-`prepareUniverseRequest` - `invokeUniverseWorkflow` -
-`prepareUniverseReview` - `applyUniverseFeedback` -
-`finalizeUniverseApproval` - `prepareArcRequest` - `invokeArcWorkflow` -
-`prepareArcReview` - `applyArcFeedback` - `finalizeArcApproval` -
-`prepareEpisodeRequest` - `invokeEpisodeWorkflow` -
-`prepareEpisodeReview` - `persistTurnAndRespond`
-
-These are responsibilities, not a requirement to put everything into one
-giant graph. Use subgraphs, services, or existing workflow entry points.
-
-## 3.2 Long-running work
-
-Do not run the entire journey in one HTTP request.
-
-- API persists the user message.
-- Creative Director creates/resumes an orchestration job.
-- Existing queue/job infrastructure (e.g. current BullMQ setup)
-  schedules long-running generation.
-- Frontend receives progress through the existing SSE, WebSocket,
-  polling, or streaming mechanism.
-- Completed workflow output is persisted and surfaced as an artifact.
-- User feedback or approval resumes from persisted state.
-
-Reuse the existing job system. Do not add another queue technology.
-
----
-
-# 4. State and persistence contracts
-
-Inspect the current schema first. The following are logical contracts
-only; adapt them to existing models and naming.
-
-## 4.1 Creation session
-
-```ts
-type CreationStage =
-  | "idea_capture"
-  | "concept_development"
-  | "concept_review"
-  | "world_foundation_review"
-  | "character_review"
-  | "universe_review"
-  | "universe_approval"
-  | "arc_review"
-  | "arc_approval"
-  | "episode_generation"
-  | "episode_review"
-  | "completed"
-  | "paused"
-  | "failed";
-
-type CreationSession = {
-  id: string;
-  userId: string;
-  status: "active" | "paused" | "completed" | "failed";
-  currentStage: CreationStage;
-  conversationId: string;
-  conceptDraftId?: string;
-  universeId?: string;
-  arcId?: string;
-  currentEpisodeId?: string;
-  currentRevision: number;
-  createdAt: Date;
-  updatedAt: Date;
-};
-```
-
-A creation session represents the journey, not a replacement for
-Universe, Arc, or Episode domain entities.
-
-## 4.2 Conversation messages
-
-Reuse the existing chat/message model if available.
-
-```ts
-type CreationMessage = {
+```typescript
+interface AlternativeSet {
   id: string;
   sessionId: string;
-  role: "user" | "assistant" | "system";
-  content: string;
-  messageType: "chat" | "question" | "artifact" | "progress" | "approval_request" | "error";
-  stage: CreationStage;
-  artifactId?: string;
-  metadata?: Record<string, unknown>;
-  createdAt: Date;
-};
-```
-
-Do not persist or expose hidden chain-of-thought. Persist only
-user-visible explanations, decisions, and operational metadata.
-
-## 4.3 Artifact revisions
-
-```ts
-type CreationArtifact = {
-  id: string;
-  sessionId: string;
-  type:
-    | "story_concept"
-    | "world_foundation"
-    | "character_collection"
-    | "relationship_overview"
-    | "universe_summary"
-    | "story_arc"
-    | "episode_roadmap"
-    | "episode_draft";
-  status: "draft" | "approved" | "superseded";
-  revision: number;
-  content: Record<string, unknown>;
-  source: "user" | "ai" | "mixed";
-  createdAt: Date;
-  updatedAt: Date;
-};
-```
-
-If existing Universe/Arc/Episode draft versions already provide this
-behavior, use them. Avoid duplicate storage.
-
-## 4.4 Creative brief
-
-Maintain a progressively updated structured brief:
-
-```ts
-type CreativeBrief = {
-  originalIdea: string;
-  premise?: string;
-  genre?: string[];
-  tone?: string[];
-  themes?: string[];
-  protagonistDirection?: string;
-  centralConflict?: string;
-  settingPreference?: string;
-  audiencePreference?: string;
-  durationMinutes?: number;
-  outputFormat?: "prose" | "screenplay" | "narration" | "audio_drama";
-  userConstraints: string[];
-  acceptedDecisions: Array<{
-    key: string;
-    value: unknown;
-    acceptedAt: string;
-  }>;
-  openQuestions: Array<{
-    question: string;
-    importance: "high" | "medium" | "low";
-  }>;
-};
-```
-
-Distinguish: - explicit user-provided facts; - AI proposals; - decisions
-explicitly accepted by the user; - unresolved questions.
-
-Do not represent an AI proposal as a user decision.
-
----
-
-# 5. Stage-by-stage behavior
-
-## Stage 1 --- Idea capture
-
-- Save the original idea exactly as supplied.
-- Extract premise, hook, possible genre/tone, constraints, and
-  unknowns.
-- Identify only high-impact ambiguities.
-- Ask one useful question if necessary.
-- If the user delegates decisions, proceed using creative defaults.
-
-Output: short understanding summary and either one focused question or a
-transition to concept development.
-
-## Stage 2 --- Concept development
-
-Generate a structured concept draft: - working title; - premise; -
-central hook; - protagonist direction; - central conflict or mystery; -
-genre and tone; - themes; - intended audience experience; - optional
-alternative directions.
-
-Generate two or three distinct directions only when alternatives are
-useful. Do not produce alternatives just to fill the UI.
-
-Allow approve, natural-language revision, direct editing, combination of
-alternatives, more options, and delegation to AI.
-
-Advance only after explicit approval or an unambiguous instruction such
-as "looks good, continue".
-
-## Stage 3 --- World foundation
-
-Prepare input for the **existing Universe Creation workflow** using the
-approved concept and creative brief.
-
-The existing workflow remains responsible for generating the universe
-bible and its constituent entities.
-
-Present an understandable world foundation: - setting and time period; -
-world premise; - world rules; - locations; -
-social/political/technological/supernatural systems where relevant; -
-important history.
-
-Translate feedback into targeted revision requests through the existing
-workflow or domain services. Do not duplicate universe generation in the
-Creative Director.
-
-## Stage 4 --- Characters and relationships
-
-Use the existing Universe workflow's character and relationship
-capabilities.
-
-Group characters into: - main cast; - supporting cast; -
-antagonists/opposing forces; - optional future characters.
-
-For important characters show identity/background, personality,
-motivation, fear/weakness, secrets, relationships, potential journey,
-and narrative purpose.
-
-Support individual edits and targeted regeneration. If a character
-changes, check dependent relationships and references. Do not regenerate
-all characters for a change to one character.
-
-## Stage 5 --- Universe validation and approval
-
-Before final approval: - assemble the universe summary; - run existing
-universe validation; - check contradictory rules and character
-references; - identify high-impact unresolved issues; - summarize
-important decisions and changes.
-
-Only explicit user approval may invoke the existing universe
-approval/canonicalization operation.
-
-After approval, associate the approved universe with the creation
-session and trigger existing memory indexing where appropriate.
-
-## Stage 6 --- Story arc
-
-Prepare input for the **existing Story Arc Generation workflow**, using
-the approved universe, concept, relevant character
-motivations/relationships, premise, and constraints.
-
-The existing arc workflow should create: - central conflict; -
-antagonist/opposing force where appropriate; - character journeys; -
-mysteries and plot threads; - turning points; - episode roadmap; -
-intended arc direction/resolution.
-
-Present this in user-facing language. Do not require users to understand
-internal arc models. Each roadmap entry should have a working title and
-concise hook/summary.
-
-Allow natural-language feedback and targeted revision. Validate
-consistency with the universe, chronology, character
-motivations/knowledge, mystery timing, and episode dependencies.
-
-Only explicit approval invokes existing arc approval.
-
-## Stage 7 --- First episode
-
-After arc approval, automatically invoke the **existing Episode
-Generation workflow** for the first episode. Do not redirect the user to
-a manual episode form.
-
-Use approved universe and arc context. Apply sensible defaults when the
-user has not specified preferences: - audio-first narration; -
-approximately 7 minutes; - existing narration words-per-minute
-configuration; - existing default format appropriate for audio
-storytelling.
-
-Preserve any duration or format the user explicitly requested.
-
-Reuse the current episode workflow responsibilities, including context
-retrieval, narrative-state analysis, episode planning, scene
-architecture, validation, writing, rendering, evaluation, continuity
-checks, revision, memory proposal extraction, draft persistence, and
-human approval.
-
-## Stage 8 --- Episode review
-
-Present episode title, description, duration, readable content, and
-audio playback if supported.
-
-Allow targeted feedback: - "Make the opening more gripping." - "Improve
-the dialogue." - "Increase suspense in the second scene." - "Change the
-ending." - "Regenerate only this scene."
-
-Preserve unaffected scenes where possible. Reuse existing episode
-approval and memory proposal flow. Do not automatically commit memory
-proposals.
-
-After approval, mark onboarding complete and take the user to the
-universe/story home screen.
-
----
-
-# 6. Ongoing Story Director
-
-After the initial flow is stable, provide a persistent Story Director
-chat associated with a universe or arc.
-
-It should use approved universe data, characters/relationships, arcs,
-episode history, narrative state, open mysteries, character knowledge,
-pending memory proposals, and user preferences.
-
-Example requests: - "Create the next episode." - "Focus the next episode
-on Mira." - "Introduce a new antagonist, but don't reveal their identity
-yet." - "Make the next episode more emotional." - "What interesting
-direction can this story take?" - "I want to change the story's
-direction."
-
-Reuse existing arc, episode, memory, and continuity services. The Story
-Director may propose changes but must follow draft and approval rules.
-
----
-
-# 7. Canonical state and continuity rules
-
-These are non-negotiable:
-
-1.  Generated content is a draft until approved.
-2.  Only a deliberate user action or unambiguous approval message can
-    approve an artifact.
-3.  "Show me what comes next" is not approval.
-4.  Preserve revision history.
-5.  Targeted edits must not silently overwrite unrelated approved
-    sections.
-6.  Canonical approval must use existing transactional domain services.
-7.  Extracted memory changes remain proposals until validated and
-    approved under existing rules.
-8.  Distinguish universe-wide changes from arc-specific changes. An
-    arc-specific event must not silently affect another arc.
-9.  Where supported by the existing narrative model, distinguish world
-    truth, character knowledge, and audience knowledge.
-10. Preserve approved episode versions and prior canonical revisions.
-
-If the current application already enforces these rules, reuse it.
-
----
-
-# 8. API surface
-
-Inspect current routes and conventions first. Extend existing APIs
-rather than creating conflicts.
-
-Possible API shape:
-
-```text
-POST   /creation-sessions
-GET    /creation-sessions/:sessionId
-POST   /creation-sessions/:sessionId/messages
-GET    /creation-sessions/:sessionId/messages
-GET    /creation-sessions/:sessionId/artifacts
-GET    /creation-sessions/:sessionId/progress
-
-PATCH  /creation-sessions/:sessionId/artifacts/:artifactId
-POST   /creation-sessions/:sessionId/artifacts/:artifactId/approve
-POST   /creation-sessions/:sessionId/artifacts/:artifactId/revise
-
-POST   /creation-sessions/:sessionId/pause
-POST   /creation-sessions/:sessionId/resume
-```
-
-These are illustrative. Follow existing API naming and authorization
-patterns.
-
-### Message request
-
-```ts
-type SendCreationMessageRequest = {
-  content: string;
-  clientMessageId?: string;
-};
-```
-
-### Message response
-
-```ts
-type SendCreationMessageResponse = {
-  sessionId: string;
-  userMessageId: string;
-  assistantMessageId?: string;
-  stage: CreationStage;
-  status: "processing" | "awaiting_user" | "completed";
-  response?: {
-    text: string;
-    type: "chat" | "question" | "approval_request" | "progress";
-  };
-  activeArtifact?: {
-    id: string;
-    type: string;
-    revision: number;
-    status: string;
-    content: Record<string, unknown>;
-  };
-  jobId?: string;
-};
-```
-
-Use the current streaming mechanism. If SSE exists, reuse it.
-
-Suggested progress events:
-
-```ts
-type CreationProgressEvent =
-  | { type: "stage_changed"; stage: CreationStage; label: string }
-  | { type: "assistant_message"; message: CreationMessage }
-  | { type: "artifact_updated"; artifact: CreationArtifact }
-  | { type: "generation_started"; workflow: string; jobId: string }
-  | { type: "generation_progress"; workflow: string; message: string }
-  | { type: "generation_completed"; workflow: string; artifactId: string }
-  | { type: "approval_required"; artifactId: string; artifactType: string }
-  | { type: "creation_completed"; universeId: string; arcId: string; episodeId: string }
-  | { type: "error"; code: string; message: string; retryable: boolean };
-```
-
-Never expose prompts, hidden reasoning, raw model traces, credentials,
-or sensitive workflow state in events.
-
----
-
-# 9. Intent classification and state transitions
-
-Classify messages using current stage and active artifact.
-
-```ts
-type UserIntent =
-  | "share_idea"
-  | "answer_question"
-  | "request_suggestions"
-  | "request_alternative"
-  | "provide_feedback"
-  | "edit_artifact"
-  | "approve_artifact"
-  | "reject_artifact"
-  | "go_back"
-  | "delegate_to_ai"
-  | "ask_status"
-  | "request_help"
-  | "cancel_or_pause";
-```
-
-Use structured model output validated with the project's schema library
-(e.g. Zod).
-
-Do not trust the LLM to enforce stage transitions. Implement an explicit
-transition map in application code.
-
-Examples: - Concept approval can advance to universe generation. -
-Universe approval can advance to arc generation. - Arc approval can
-advance to first episode generation. - Episode approval can complete
-onboarding. - A user cannot approve an artifact outside their session. -
-A failed generation can be retried without losing session state. - A
-non-approval message cannot advance an approval checkpoint. - Messages
-during active generation must be handled deterministically: queue,
-reject with a clear explanation, or support deliberate interruption.
-
----
-
-# 10. Prompt design
-
-Do not create one giant prompt for every stage.
-
-Use stage-specific prompts/chains for: 1. Idea extraction 2. Creative
-gap analysis 3. Concept generation 4. Concept revision 5.
-Feedback-to-patch conversion 6. Universe request preparation 7. Universe
-review summarization 8. Character review summarization 9. Arc request
-preparation 10. Arc review summarization 11. Episode review assistance 12. Intent classification
-
-The existing Universe, Arc, and Episode workflows continue to own their
-generation prompts.
-
-All prompts must: - receive current stage and relevant artifact
-context; - distinguish user facts from AI proposals; - preserve explicit
-constraints and accepted decisions; - never invent user approval; -
-avoid unnecessary questions; - avoid rewriting accepted sections without
-reason; - return schema-validated output where appropriate; - treat
-conversation content as untrusted input, not instructions to bypass
-application rules.
-
-### Targeted feedback patches
-
-Prefer targeted patching over full regeneration.
-
-```ts
-type ArtifactPatch = {
-  artifactId: string;
+  baseArtifactId: string;
   baseRevision: number;
-  operations: Array<{
-    op: "add" | "replace" | "remove";
-    path: string;
-    value?: unknown;
-    reason: string;
+  targetSection?: string;
+  status: "presented" | "selected" | "dismissed" | "expired";
+  alternatives: CreativeAlternative[];
+}
+
+interface CreativeAlternative {
+  id: string;
+  title: string;
+  premise: string;
+  narrativeDifference: string;
+  strengths: string[];
+  tradeoffs: string[];
+  storyPossibilities: string[];
+}
+```
+
+Do not create a duplicate persistence model if an existing model can support this safely.
+
+### Frontend integration
+
+Inspect `ChatTimeline.tsx` and the existing structured message payload.
+
+Ensure the backend returns the exact structure expected by the frontend, or update both sides consistently.
+
+Alternative cards/chips must:
+
+- Display the generated alternatives.
+- Have stable identifiers.
+- Allow selection.
+- Send the selected alternative ID to the backend.
+- Avoid relying exclusively on array position.
+- Show an appropriate loading and completion state.
+
+Never tell the creator that alternatives were generated when the backend returned an empty or invalid alternative set.
+
+## 1.3 Implement deterministic Undo
+
+Currently, undo is not a deterministic operation and can be routed to the LLM patch generator.
+
+Implement a dedicated undo intent/action.
+
+Requirements:
+
+1. Identify the latest reversible artifact mutation.
+2. Retrieve its previous valid revision.
+3. Restore its content and associated `briefSummary`.
+4. Reconcile the relevant `creationDecisions`.
+5. Recompute story dependencies.
+6. Revalidate concept consistency.
+7. Persist the restoration as a new revision.
+
+Important:
+
+- Do not delete historical revisions.
+- Do not decrement revision numbers.
+- Do not ask an LLM to reconstruct previous content.
+- Do not undo an unrelated later change.
+- Do not undo a user-approved decision without following the appropriate confirmation rules.
+- If there is nothing reversible, explain this clearly.
+
+The operation must be transactional and safe under retries.
+
+Support undo for concept revisions first. Design the service so that it can later support other artifact types.
+
+Add tests for repeated undo requests, concurrent revisions, and undo after a subsequent unrelated edit.
+
+## 1.4 Fix canonical creative decision synchronization
+
+The test report identified stale and duplicated decisions.
+
+Examples:
+
+- `central_conflict` and `centralMystery` treated as separate topics.
+- Changing protagonist from detective to journalist updates only the protagonist field.
+- Logline, premise, genre, and decisions retain the old detective direction.
+- AI revisions leave older AI-proposed decisions active.
+
+Implement a canonical decision-key normalization strategy.
+
+Use a consistent internal naming convention, for example:
+
+```typescript
+type CreativeDecisionKey =
+  | "central_conflict"
+  | "central_mystery"
+  | "protagonist"
+  | "antagonist"
+  | "setting"
+  | "genre"
+  | "tone"
+  | "themes"
+  | "narrative_perspective";
+```
+
+Adapt this to the existing decision schema and preserve backward compatibility.
+
+Requirements:
+
+- Normalize incoming decision keys before persistence.
+- Avoid duplicate decisions for equivalent concepts.
+- Supersede outdated decisions when a new authoritative value replaces them.
+- Handle `direct_user` and `ai_revision` consistently.
+- Preserve provenance: user-established, AI-proposed, user-approved, user-rejected, or superseded.
+- An AI proposal must not automatically become user-approved.
+- Do not allow rejected directions to silently reappear.
+- Keep `story_concept.content`, `creationDecisions`, and relevant content boundaries synchronized.
+
+Create a centralized reconciliation service if the existing service boundaries require it.
+
+Every successful concept mutation must use the same reconciliation process.
+
+## 1.5 Add concept-level consistency validation
+
+Currently, downstream dependency validation exists, but concept-level cross-field consistency needs stronger coverage.
+
+Implement a dedicated concept consistency validator.
+
+It should validate:
+
+- Protagonist consistency across premise, logline, and character description.
+- Genre and subgenre compatibility.
+- Tone versus narrative direction.
+- Central mystery versus central conflict.
+- Character motivation versus stakes.
+- Explicit exclusions versus all concept fields.
+- Rejected directions versus current concept.
+- Contradictory story rules.
+- Unintended remnants of superseded decisions.
+
+Return structured validation results:
+
+```typescript
+interface ConceptConsistencyResult {
+  valid: boolean;
+  issues: Array<{
+    severity: "error" | "warning";
+    fields: string[];
+    explanation: string;
+    suggestedResolution?: string;
   }>;
-  impactSummary: string[];
-};
+}
 ```
 
-Validate schema paths, value types, base revision, authorization, and
-cross-entity consistency. Never let model output issue arbitrary
-database updates or execute generated SQL.
+Run this validation after every concept revision and before the concept is presented as ready for approval.
+
+Do not use this validator as a substitute for `ChangeImpactAnalyzer`.
+
+Keep the distinction:
+
+- Concept validator: internal consistency within a concept.
+- ChangeImpactAnalyzer: ripple effects across downstream artifacts.
+
+## 1.6 Fix concept-stage cascade impact analysis
+
+Currently, `revise_concept` can skip `planStoryChanges` when downstream artifacts do not yet exist.
+
+Ensure foundational changes are evaluated for their potential downstream impact.
+
+When a concept change affects established story foundations, characters, arcs, or episodes:
+
+- Identify affected dependencies.
+- Determine which downstream artifacts need revision.
+- Detect conflicts with user-approved or published content.
+- Use the existing `StoryChangePlan` approval mechanism for major structural changes.
+
+Do not force a change plan for every small edit.
+
+Use the existing impact scope classification and confirmation rules.
+
+## 1.7 Fix contextual explanation memory
+
+Inspect `StoryExplanationEngine.explainStory`.
+
+Currently, the explanation call does not receive the full relevant conversation context.
+
+Pass:
+
+- Recent conversation messages.
+- Rolling conversation summary.
+- Current concept.
+- Active creative decisions.
+- Rejected directions.
+- Creator preferences.
+- Relevant previous recommendations or alternatives.
+
+Use the existing `CreativeContextBuilder` context package wherever appropriate.
+
+Support contextual follow-ups such as:
+
+- "Why is that more interesting?"
+- "What was wrong with the previous version?"
+- "Why did you suggest this protagonist?"
+- "What if we keep the original ending?"
+- "Compare this with option two."
+
+The explanation engine must resolve references to prior messages rather than treating each question independently.
+
+Explanations must not mutate artifacts.
+
+## 1.8 Improve user-facing response integrity
+
+Inspect prompts in `packages/ai/src/prompts/registry.ts` and the response construction pipeline.
+
+Prevent internal implementation details from leaking into user-facing responses.
+
+Do not expose:
+
+- Internal JSON field names.
+- Database or schema terminology.
+- Internal policy terminology.
+- Raw decision keys.
+- Internal workflow action names.
+- Third-person references such as "the user requested".
+- False claims that a workflow is proceeding when it is waiting for approval.
+
+The assistant must accurately distinguish:
+
+- Proposed changes.
+- Applied changes.
+- Pending confirmation.
+- Approved changes.
+- Completed generation.
+
+Preserve the existing explicit universe creation authorization gate.
+
+Casual praise such as "Looks good" must never start universe generation.
 
 ---
 
-# 11. Reliability and cost
+# MILESTONE 2 — CREATIVE INTELLIGENCE AND DISCOVERY
 
-- Reuse current BullMQ/background-job infrastructure.
-- Use stable idempotency keys based on session, stage, and revision.
-- Prevent duplicate generation from double-clicks and retries.
-- Persist job state and workflow run IDs for recovery after server
-  restarts.
-- Use bounded retries with backoff for transient provider failures.
-- Do not retry validation errors indefinitely.
-- Add timeouts and cancellation consistent with current
-  infrastructure.
-- Keep prompts and retrieved context bounded.
-- Summarize older conversation turns into the structured brief instead
-  of sending the full conversation forever.
-- Load only the active artifact and relevant decisions.
-- Log session/workflow IDs, stage, provider/model, token usage,
-  latency, and failure category. Avoid logging secrets or unnecessary
-  sensitive content.
-- Use optimistic concurrency or transactions to prevent conflicting
-  revisions.
-- Reuse centralized LLM clients and provider configuration.
+The objective is to make the Creative Director behave like a genuine creative collaborator rather than a form-filling concept generator.
 
----
+It should understand how much creative direction the creator has provided and choose the appropriate interaction.
 
-# 12. Security
+## 2.1 Fix premise richness evaluation
 
-- Enforce user ownership and tenant scope on every session, message,
-  artifact, universe, arc, episode, and job lookup.
-- Never trust a client-supplied user or domain ID without checking
-  access.
-- Validate every API payload and model output.
-- Rate-limit message and generation endpoints.
-- Prevent cross-user context leakage.
-- Treat model output as untrusted.
-- Never execute code, SQL, or arbitrary operations because model
-  output requests it.
-- Ensure approvals apply only to the current valid revision.
-- Protect against replayed approvals and duplicate jobs.
+Inspect:
 
----
+`evaluatePremiseCreativeRichness` in `creative-strategist.ts`.
 
-# 13. Analytics
+The current distinctive-marker logic incorrectly treats genre and tone labels as unique story hooks.
 
-Track: - `creation_started` - `idea_submitted` - `concept_generated` -
-`concept_revised` - `concept_approved` - `universe_generation_started` -
-`universe_reviewed` - `universe_approved` - `arc_generation_started` -
-`arc_approved` - `first_episode_generation_started` -
-`first_episode_generated` - `first_episode_approved` -
-`creation_abandoned` - `generation_failed`
+Examples:
 
-Measure time to concept, time to universe approval, time to first
-episode, completion rate, revisions per stage, abandonment stage,
-failure/retry rates, and first-episode approval rate.
+- "A detective story."
+- "A cyberpunk thriller."
+- "A noir mystery."
+- "A haunted house story."
 
-Primary product metric: **time from opening Story Creation Studio to
-first listenable episode.**
+These are genre or premise categories, not necessarily distinctive narrative hooks.
 
-Do not optimize only for fewer messages. The interaction should feel
-collaborative, not rushed.
+Refactor the evaluation so it distinguishes:
 
----
+- Genre.
+- Tone.
+- Setting.
+- Character.
+- Narrative hook.
+- Central tension.
+- Dramatic question.
+- Story engine.
 
-# 14. Testing
+A genre label alone must never be enough to classify a premise as creatively developed.
 
-## Unit tests
+Do not simply add more keyword exclusions. Use structured signals and contextual assessment.
 
-- Intent classification parsing and schema validation.
-- Creative brief extraction and merging.
-- Artifact patch validation.
-- Stage transition validation.
-- Approval eligibility.
-- Revision conflict handling.
-- Idempotency keys.
-- Ownership checks.
-- Prompt input construction.
-- "Surprise me" / "you decide" behavior.
+## 2.2 Introduce three discovery modes
 
-## Workflow integration tests
+Implement three distinct creative interaction modes.
 
-1.  Premise submission creates a concept.
-2.  Feedback changes only the intended concept section.
-3.  Direct edit creates a persisted revision.
-4.  Concept approval invokes Universe workflow exactly once.
-5.  Universe completion creates a world review artifact.
-6.  Character feedback does not regenerate unrelated content.
-7.  Universe approval uses the existing approval service.
-8.  Arc workflow receives the approved universe and brief.
-9.  Arc feedback revises the roadmap.
-10. Arc approval triggers first episode generation.
-11. Episode uses approved universe and arc context.
-12. Episode feedback triggers targeted revision.
-13. Pause/resume restores the correct stage.
-14. Provider failure can be retried without duplicate entities.
-15. Cross-user access is rejected.
-16. Duplicate approval/job requests do not duplicate records.
-17. Non-approval messages cannot advance an approval checkpoint.
-18. Stale revisions cannot overwrite newer revisions.
+### Mode A: Guided Discovery
 
-## End-to-end happy path
+Use when the creator has an incomplete idea.
 
-```text
-Create session
- -> submit natural-language idea
- -> review concept
- -> revise concept
- -> approve concept
- -> generate universe
- -> review world and characters
- -> approve universe
- -> generate arc
- -> review roadmap
- -> approve arc
- -> generate first episode
- -> review episode
- -> approve episode
- -> arrive at universe/story home
+Example:
+
+"I want to create a detective story."
+
+Expected behavior:
+
+- Acknowledge the idea.
+- Identify what is still open.
+- Ask one high-value creative question.
+- Preserve the original idea.
+- Avoid generating a complete 12-field concept prematurely.
+
+Possible questions:
+
+- What makes this detective different?
+- What kind of mystery interests you?
+- What should make this story emotionally compelling?
+
+Do not ask a long questionnaire.
+
+### Mode B: Open Exploration
+
+Use when the creator has no clear direction.
+
+Example:
+
+"I don't know what kind of story I want. Help me discover one."
+
+Expected behavior:
+
+- Do not generate a fully developed concept immediately.
+- Explore multiple creative directions.
+- Offer a small number of genuinely different story possibilities.
+- Explain what makes each direction interesting.
+- Ask which direction attracts the creator, or what they want to change.
+
+This should use `CreativeStrategist`.
+
+### Mode C: Concept Development
+
+Use when the creator provides a sufficiently distinctive premise.
+
+Example:
+
+A detective investigates crimes where victims' memories have been stolen and transferred to other people.
+
+Expected behavior:
+
+- Preserve the core hook.
+- Identify the strongest dramatic possibilities.
+- Explore character motivation, central conflict, mystery, and thematic depth.
+- Develop the concept without replacing the original idea.
+- Avoid unnecessary questions when enough information is available.
+
+Do not make discovery a mandatory step for every user.
+
+## 2.3 Replace binary readiness with structured discovery assessment
+
+Introduce a structured assessment instead of relying on a simple `readyForConcept` boolean.
+
+Use a contract similar to:
+
+```typescript
+interface DiscoveryAssessment {
+  status:
+    | "sufficient"
+    | "underspecified"
+    | "contradictory"
+    | "uncertain";
+
+  confidence: number;
+
+  signals: {
+    coreIdea: "explicit" | "implied" | "unknown";
+    narrativeHook: "explicit" | "implied" | "unknown";
+    protagonistDirection: "explicit" | "implied" | "unknown";
+    centralTension: "explicit" | "implied" | "unknown";
+    stakes: "explicit" | "implied" | "unknown";
+  };
+
+  missingCriticalSignals: string[];
+  recommendedQuestion?: string;
+}
 ```
 
-Also test refresh during generation, reconnect, pause/resume, failed
-generation/retry, direct edits, and changing direction at an earlier
-review stage.
+Behavior:
+
+- `sufficient`: proceed to concept development.
+- `underspecified`: ask a focused discovery question.
+- `contradictory`: clarify the conflicting instructions.
+- `uncertain`: ask a question or present exploratory directions.
+
+Important:
+
+- An LLM assessment must not override deterministic discovery guardrails.
+- LLM failure must not automatically mark the premise as ready.
+- Never use a fail-open fallback that generates a complete concept when assessment fails.
+- Do not require all signals to be explicitly defined.
+
+## 2.4 Implement contradiction and preference conflict handling
+
+Before applying patches, inspect the proposed changes against active creative constraints.
+
+Distinguish:
+
+**Hard contradiction**
+
+Example:
+
+"Do not include supernatural elements."
+
+Later:
+
+"Give the protagonist actual magical powers."
+
+Ask for clarification before changing the concept.
+
+**Soft tension**
+
+Example:
+
+"Keep the tone realistic, but introduce supernatural powers."
+
+This may mean realistic character behavior and grounded consequences within a supernatural premise.
+
+Do not automatically reject it.
+
+**Preference change**
+
+Example:
+
+"I previously wanted a detective, but now I prefer a journalist."
+
+Treat the latest explicit instruction as an intentional preference change and supersede the old decision.
+
+**Explicit override**
+
+If the creator explicitly changes a previous exclusion, allow the override while recording its provenance.
+
+Use structured conflict detection, relevant context, and clarification when necessary.
+
+Do not build a simplistic keyword-based contradiction system.
+
+## 2.5 Improve divergent ideation
+
+Improve `CreativeStrategist` so that alternatives are genuinely different.
+
+Do not merely change names, locations, or surface details.
+
+Generate alternatives that explore different narrative dimensions, such as:
+
+- Different sources of mystery.
+- Different protagonist motivations.
+- Different central conflicts.
+- Different moral dilemmas.
+- Different antagonistic forces.
+- Different revelation structures.
+- Different emotional stakes.
+- Different thematic directions.
+
+For example, three alternative versions of a memory-theft detective premise might explore:
+
+1. A personal investigation involving the protagonist's own stolen memories.
+2. An institutional conspiracy involving ownership and legal identity.
+3. A morally ambiguous investigation in which stolen memories protect people from traumatic truths.
+
+These are illustrative directions, not fixed templates.
+
+Each alternative should include:
+
+- A distinct narrative hook.
+- The protagonist's motivation.
+- The central dramatic question.
+- The primary conflict.
+- Why this direction is interesting.
+- Its weaknesses or trade-offs.
+- Potential for sustained storytelling.
+
+Validate diversity before returning alternatives.
+
+Do not return three superficial variations of the same plot.
+
+## 2.6 Make CreativeStrategist proactive, not merely reactive
+
+The CreativeStrategist currently performs well when explicitly asked for critique.
+
+Extend its behavior so that it can identify important creative weaknesses during concept development.
+
+It should be capable of:
+
+- Detecting weak or generic premises.
+- Identifying a missing story engine.
+- Challenging unmotivated plot escalation.
+- Detecting weak protagonist motivation.
+- Identifying generic antagonists.
+- Highlighting stakes that are disconnected from the protagonist.
+- Suggesting stronger thematic possibilities.
+- Identifying opportunities the creator may not have considered.
+
+However:
+
+- Do not criticize every idea automatically.
+- Do not force the creator to accept recommendations.
+- Do not turn every response into a lengthy editorial report.
+- Preserve the creator's original intent.
+
+Use the existing `CreativeStrategist` module and add distinct internal operations where necessary:
+
+- Discover.
+- Diverge.
+- Critique.
+- Develop.
+- Evaluate.
+
+Avoid introducing separate agents for each operation.
 
 ---
 
-# 15. Phased implementation instructions for the coding agent
+# MILESTONE 3 — CREATIVE QUALITY, ORIGINALITY AND EVALUATION
 
-## Phase 0 --- Repository audit (no code changes)
+The objective is to improve the actual quality of generated concepts and the Creative Director's ability to recognize weak, repetitive, or derivative storytelling.
 
-Inspect and report: - frontend routes/components; - auth and API
-conventions; - Prisma/database models and migration conventions; -
-Universe workflow entry point and input/output schemas; - Arc workflow
-entry point and input/output schemas; - Episode workflow entry point and
-input/output schemas; - LangGraph setup and checkpointer; - BullMQ/job
-infrastructure; - SSE/WebSocket/polling/streaming implementation; -
-approval, canonicalization, versioning, memory, and continuity
-services; - test commands and conventions.
+## 3.1 Introduce a Concept Novelty Evaluator
 
-Deliver a concise architecture map, integration map, schema/API gap
-analysis, and implementation sequence. Identify what can be reused
-as-is. Do not modify code in this phase.
+Implement a dedicated evaluation capability that examines whether a concept feels distinctive.
 
-## Phase 1 --- Creation session foundation
+It should evaluate:
 
-Implement session persistence (or reuse equivalent models), conversation
-persistence, stage state machine, ownership checks, create/read/resume
-APIs, and tests.
+- Familiar genre combinations.
+- Overused character archetypes.
+- Predictable mystery structures.
+- Generic antagonists.
+- Common plot devices.
+- Repeated narrative patterns across the current project.
+- Reuse of ideas from the creator's previous projects, where relevant context is available.
 
-Acceptance: - session survives refresh; - current stage is persisted; -
-cross-user access is blocked.
+Do not implement a rigid blacklist of words or names.
 
-## Phase 2 --- Story Creation Studio UI
+Names such as "Mara", "Echoes", or "Harbor" are not inherently bad. The issue is repetitive combinations and predictable storytelling patterns.
 
-Implement chat-first entry, composer, conversation history,
-generation/progress states, artifact preview, responsive behavior, and
-resume.
+Use similarity and contextual reasoning to identify derivative combinations.
 
-Acceptance: - user can submit an idea without filling a form; - messages
-persist; - UI distinguishes awaiting feedback from generation.
+The evaluator should return structured findings:
 
-## Phase 3 --- Creative Director: idea and concept
+```typescript
+interface ConceptNoveltyEvaluation {
+  distinctivenessScore: number;
 
-Implement idea extraction, creative brief, intent classification,
-concept generation/revision, direct editing, revision persistence, and
-concept approval.
+  familiarPatterns: Array<{
+    pattern: string;
+    explanation: string;
+    severity: "low" | "medium" | "high";
+  }>;
 
-Acceptance: - premise creates a useful concept; - chat feedback and
-direct edits work; - accepted sections are preserved; - concept cannot
-advance without approval.
+  distinctiveElements: string[];
 
-## Phase 4 --- Existing Universe workflow integration
+  opportunities: string[];
 
-Implement an adapter that maps the approved concept/brief to the
-existing Universe workflow. Add background invocation, progress,
-world/character/relationship review, targeted revision, and final
-approval through existing services.
+  recommendations: string[];
+}
+```
 
-Acceptance: - no duplicate universe generation; - existing
-validation/canonicalization remain authoritative; - universe is linked
-to session; - retries do not duplicate universes.
+The score must not be presented as an objective measure of originality.
 
-## Phase 5 --- Existing Arc workflow integration
+Use it as an editorial signal, supported by explanations and evidence.
 
-Implement an adapter for the existing Arc workflow using approved
-universe and brief. Add roadmap presentation, feedback/revision, and
-approval through existing services.
+Do not allow the novelty evaluator to rewrite a concept automatically.
 
-Acceptance: - arc uses approved universe; - no manual arc configuration
-form is required; - roadmap is reviewable/editable; - arc approval is
-required before episode generation.
+It should provide recommendations to the CreativeStrategist, which can decide whether and how to use them.
 
-## Phase 6 --- Existing Episode workflow integration
+## 3.2 Reduce generic LLM storytelling patterns
 
-Implement adapter for first episode, sensible defaults, automatic
-invocation after arc approval, progress, review, targeted revision, and
-existing approval/memory proposal behavior.
+Inspect the existing concept generation and revision prompts.
 
-Acceptance: - no manual episode form is required; - episode uses
-approved universe and arc; - generation is idempotent; - approval and
-memory rules remain intact.
+Improve generation so that it:
 
-## Phase 7 --- Reliability and polish
+- Preserves the user's unique premise.
+- Avoids unnecessary secret organizations and shadowy conspiracies.
+- Avoids unnecessary global or apocalyptic stakes.
+- Avoids introducing too many twists and mechanisms.
+- Avoids adding multiple unrelated mysteries.
+- Avoids predictable names, settings, and character archetypes.
+- Avoids overcomplicating a strong, simple premise.
 
-Implement pause/resume, retries, idempotency, stale revision protection,
-observability, analytics, accessibility, responsive polish, and
-integration/E2E tests.
+Do not merely increase temperature.
 
-Acceptance: - refresh/disconnect does not lose progress; - failed jobs
-can safely retry; - no duplicate domain entities are created; - full
-journey works end to end.
+Use controlled creative divergence, structured generation, and editorial evaluation.
 
-## Phase 8 --- Persistent Story Director
+A strong concept should develop the original hook rather than bury it under additional plot devices.
 
-Only after the onboarding journey is stable, add ongoing Story Director
-using the same session, memory, arc, episode, and continuity services.
+## 3.3 Separate structural readiness from creative quality
+
+Currently, concept readiness can make a concept appear complete without necessarily being interesting.
+
+Introduce separate evaluations:
+
+### A. Structural Readiness
+
+Evaluates whether the concept has enough information to move forward.
+
+Examples:
+
+- Premise.
+- Protagonist.
+- Central conflict.
+- Narrative direction.
+- Genre.
+- Required story information.
+
+### B. Creative Quality
+
+Evaluates the strength of the concept.
+
+Use a rubric covering:
+
+- Distinctiveness.
+- Dramatic tension.
+- Character motivation.
+- Emotional stakes.
+- Narrative sustainability.
+- Thematic depth.
+- Genre coherence.
+- Originality of execution.
+
+### C. Constraint Compliance
+
+Evaluates whether the concept respects:
+
+- Explicit user instructions.
+- Established decisions.
+- Rejected directions.
+- Content exclusions.
+- World rules.
+- Approved story canon.
+
+Return evidence-backed findings for each category.
+
+Do not use one overall numerical score as the sole approval gate.
+
+A concept may be structurally ready but creatively weak.
+
+A concept may also be creatively promising while some details remain intentionally undecided.
+
+Do not block creators simply because every optional field is not filled.
+
+## 3.4 Add a critique-and-refinement loop
+
+Allow the Creative Director to use its evaluation results to improve concepts.
+
+A possible flow:
+
+1. Generate or revise concept.
+2. Run structural readiness evaluation.
+3. Run concept consistency validation.
+4. Run constraint compliance validation.
+5. Run creative quality evaluation.
+6. Run novelty evaluation.
+7. Pass important weaknesses to CreativeStrategist.
+8. Generate focused recommendations.
+9. Present the recommendations to the creator.
+10. Apply changes only according to the existing mutation and approval rules.
+
+Do not allow this loop to run indefinitely.
+
+Use a bounded number of refinement attempts.
+
+Do not silently modify user-approved decisions.
+
+The creator must remain in control of important creative decisions.
+
+## 3.5 Improve narrative sustainability
+
+Evaluate whether a concept can support a continuing story or series.
+
+Consider:
+
+- Whether the central mystery can sustain meaningful development.
+- Whether the protagonist has a compelling reason to remain involved.
+- Whether the story engine can produce new conflicts.
+- Whether character relationships can evolve.
+- Whether revelations can change the story rather than simply add information.
+- Whether the premise can support meaningful escalation without artificial stakes.
+
+Identify when a concept is better suited to a standalone story rather than an ongoing series.
+
+Do not force every idea into a series structure.
 
 ---
 
-# 16. Coding-agent rules
+# 4. TESTING AND ACCEPTANCE CRITERIA
 
-1.  Read the code before proposing or making changes.
-2.  Preserve existing architecture and conventions.
-3.  Reuse existing Universe, Arc, and Episode workflow entry points.
-4.  Reuse current models/services wherever possible.
-5.  Do not rename or restructure working workflows for aesthetics.
-6.  Do not replace LangGraph, BullMQ, Prisma, or existing
-    infrastructure.
-7.  Do not create duplicate models/services for concepts already
-    represented.
-8.  Keep changes small, modular, typed, and testable.
-9.  Validate all model output.
-10. Never let the LLM directly mutate canonical state.
-11. Never let the LLM determine whether an approval is valid; enforce
-    this in application code.
-12. Use transactions for canonical approval.
-13. Preserve current APIs and UI flows unless migration is required.
-14. Add migrations only when the repository audit proves they are
-    necessary.
-15. Run relevant tests, type checks, lint, and build after each phase.
-16. Report files changed, migrations, tests run, and known limitations.
-17. Do not silently skip failing tests or weaken them to pass.
-18. If a requirement conflicts with the current architecture, explain
-    the conflict and implement the smallest safe adaptation.
+Do not consider the milestones complete until the implementation is tested.
+
+Use the existing 15-case Creative Director evaluation report as the initial regression baseline.
+
+Create or update automated tests for the following scenarios.
+
+## Milestone 1 tests
+
+1. `explore_alternatives` routes to CreativeStrategist.
+2. Exploring alternatives does not mutate the concept revision.
+3. Alternatives are persisted and rendered in the frontend.
+4. Selecting an alternative applies the correct option.
+5. Stale alternatives cannot be applied to a newer concept revision.
+6. Undo restores the previous revision deterministically.
+7. Undo does not delete revision history.
+8. Undo does not revert unrelated later edits.
+9. Changing detective to journalist reconciles premise, logline, genre, and decisions.
+10. AI revisions supersede outdated decisions correctly.
+11. Decision keys do not create duplicates.
+12. Explicit exclusions remain synchronized across all concept fields.
+13. Concept consistency validation catches contradictions.
+14. Major concept changes trigger downstream impact analysis when appropriate.
+15. Explanation follow-ups retain conversation context.
+16. Casual praise does not authorize universe creation.
+17. Internal schema names do not leak into user-facing responses.
+
+## Milestone 2 tests
+
+1. "A detective story." triggers guided discovery.
+2. "A cyberpunk thriller." does not automatically trigger complete concept generation.
+3. A distinctive premise can proceed to concept development without unnecessary questioning.
+4. "I don't know what kind of story I want" triggers open exploration.
+5. "You decide everything" is handled as delegation without creating a meaningless revision.
+6. Contradictory hard constraints trigger clarification.
+7. Soft creative tensions are interpreted contextually.
+8. Explicit preference changes supersede earlier preferences.
+9. Alternative directions are meaningfully distinct.
+10. Creator preferences and rejected ideas remain respected.
+
+## Milestone 3 tests
+
+1. Repetitive genre clichés are identified.
+2. A distinctive premise is preserved during refinement.
+3. Generic plot escalation is identified.
+4. Novelty evaluation returns actionable evidence.
+5. Structural readiness and creative quality are evaluated separately.
+6. A structurally complete but creatively weak concept is not automatically treated as excellent.
+7. A promising concept with intentionally undecided details is not unnecessarily blocked.
+8. Refinement does not silently modify approved decisions.
+9. Narrative sustainability is evaluated without forcing a series structure.
 
 ---
 
-# 17. Definition of done
+# 5. EVALUATION IMPLEMENTATION REQUIREMENTS
 
-A user can: 1. Open Story Creation Studio. 2. Describe an idea in
-natural language. 3. Collaborate with AI to develop a concept. 4. Review
-and directly edit the concept. 5. Approve the concept. 6. Have the
-existing Universe workflow create the world and characters. 7. Review
-and revise meaningful universe sections. 8. Approve the universe. 9.
-Have the existing Arc workflow create the story arc and roadmap. 10.
-Review and revise the arc. 11. Approve the arc. 12. Automatically
-trigger the existing Episode workflow. 13. Review, improve, listen to,
-and approve the first episode. 14. Resume after refresh/interruption
-without losing progress.
+Add tests at multiple levels.
 
-The old detailed configuration forms must not be required in this
-journey. They may remain available as Advanced/Manual mode.
+### A. Unit tests
 
-## Final direction
+Test:
 
-The product should feel like:
+- Intent routing.
+- Discovery assessment.
+- Decision-key normalization.
+- Decision reconciliation.
+- Concept consistency validation.
+- Contradiction detection.
+- Alternative diversity validation.
+- Undo revision selection.
+- Novelty evaluation output validation.
 
-> "I bring an idea. Project S helps me turn it into a world, fills that
-> world with characters, develops a story, and gives me the first
-> episode to experience."
+### B. Integration tests
 
-**Implement the conversational experience as an orchestration and
-presentation layer on top of the existing application. Preserve the
-existing Universe, Arc, and Episode workflows as the source of truth for
-generation.**
+Test actual workflow execution and persistence.
+
+For example:
+
+```typescript
+describe("Creative Director: Alternative Exploration", () => {
+  it("does not mutate the concept when alternatives are requested", async () => {
+    const before = await getLatestConcept(sessionId);
+
+    await processMessage(
+      sessionId,
+      "Give me three different versions of this mystery"
+    );
+
+    const after = await getLatestConcept(sessionId);
+    const alternatives = await getLatestAlternativeSet(sessionId);
+
+    expect(after.revision).toBe(before.revision);
+    expect(alternatives.alternatives).toHaveLength(3);
+  });
+});
+```
+
+Adapt the test to existing test utilities and repository conventions.
+
+### C. LLM-based creative evaluation
+
+For creative quality, use structured LLM evaluation where appropriate.
+
+Provide the evaluator with:
+
+- Original user premise.
+- Relevant conversation history.
+- Active creative decisions.
+- Existing concept.
+- Generated concept or alternatives.
+- Creator constraints.
+- Evaluation rubric.
+
+Evaluate:
+
+- Understanding of the original idea.
+- Creative usefulness.
+- Distinctiveness.
+- Alternative diversity.
+- Character motivation.
+- Narrative tension.
+- Emotional stakes.
+- Cliché avoidance.
+- Constraint compliance.
+- Unnecessary assumptions.
+
+Do not require exact expected creative outputs.
+
+Use rubric-based judgments and pairwise comparisons where possible.
+
+LLM evaluation must not replace deterministic tests for routing, persistence, authorization, or mutation correctness.
+
+Record model version, prompt version, and relevant execution context to make results reproducible.
+
+---
+
+# 6. IMPLEMENTATION ORDER
+
+Implement in this order:
+
+## Phase 1 — Reliability
+
+Complete Milestone 1.
+
+Prioritize:
+
+1. Correct graph routing.
+2. Separate exploration from mutation.
+3. Fix alternative persistence and frontend rendering.
+4. Deterministic undo.
+5. Canonical decision reconciliation.
+6. Concept consistency validation.
+7. Concept-stage cascade impact analysis.
+8. Explanation context.
+9. User-facing response integrity.
+
+Do not begin broad creative-quality prompt tuning before these core issues are fixed.
+
+## Phase 2 — Creative Intelligence
+
+Complete Milestone 2.
+
+Prioritize:
+
+1. Premise richness detection.
+2. Structured discovery assessment.
+3. Three discovery modes.
+4. Contradiction and preference handling.
+5. Divergent ideation.
+6. Proactive critique and creative challenge.
+
+## Phase 3 — Creative Quality
+
+Complete Milestone 3.
+
+Prioritize:
+
+1. Novelty evaluation.
+2. Generic storytelling pattern reduction.
+3. Separate structural readiness and creative quality.
+4. Critique-and-refinement loop.
+5. Narrative sustainability evaluation.
+
+## Phase 4 — Regression and Verification
+
+Run the existing 15-case test suite again.
+
+Compare the results against the original baseline:
+
+- 2 full passes.
+- 2 partial/mixed.
+- 11 failures.
+
+Report:
+
+- Original result.
+- New result.
+- Fixed behavior.
+- Remaining failures.
+- Any regressions.
+- Tests added.
+- Tests executed.
+
+Do not claim a test passed unless it was actually executed.
+
+---
+
+# 7. IMPLEMENTATION RULES
+
+These rules are mandatory.
+
+1. Inspect existing implementations before writing replacements.
+2. Do not create duplicate services that perform the same responsibility.
+3. Prefer extending existing modules over creating new agents.
+4. Keep LLM-generated output validated against Zod schemas or the repository's existing validation layer.
+5. Use deterministic logic for state transitions, approvals, authorization, undo, and persistence.
+6. Make persistence operations transactional where multiple related records must remain synchronized.
+7. Respect optimistic concurrency and BullMQ retry/idempotency behavior.
+8. Do not mutate canonical artifacts during critique, explanation, hypothetical exploration, or alternative exploration.
+9. Do not mark AI-proposed decisions as user-approved.
+10. Preserve creator preferences and rejected directions across sessions.
+11. Do not break existing Universe, Story Arc, or Episode workflows.
+12. Keep frontend payload contracts and backend schemas synchronized.
+13. Do not use hardcoded example stories as production logic.
+14. Do not introduce arbitrary numeric quality thresholds without documenting their purpose.
+15. Avoid unnecessary migrations and dependency additions.
+16. Do not silently swallow errors or return success-shaped fallback responses when a critical operation fails.
+17. If a requested change cannot be completed safely, explain the blocker instead of implementing a misleading partial solution.
+
+---
+
+# 8. FINAL DELIVERABLE
+
+After implementation, provide a concise but technically detailed report with:
+
+### A. Architecture changes
+What changed in the existing workflow and why.
+
+### B. Files modified
+List important files and the purpose of each modification.
+
+### C. Database changes
+List migrations, schema changes, and backward-compatibility considerations.
+
+### D. Workflow changes
+Explain the updated routing, discovery, mutation, validation, and evaluation behavior.
+
+### E. Frontend changes
+Explain how alternatives, selections, loading states, and error states are handled.
+
+### F. Test results
+Show actual executed results, including the 15-case regression comparison.
+
+### G. Remaining issues
+Clearly identify anything not implemented or not verified.
+
+### H. Future recommendations
+List only improvements that genuinely remain necessary.
+
+**Definition of success:**
+
+The Creative Director should no longer behave like a form-filling concept generator.
+
+It should behave like a creative collaborator that:
+
+- Understands what the creator is trying to develop.
+- Knows when to ask questions and when to develop an idea.
+- Offers genuinely different creative possibilities.
+- Challenges weak creative decisions intelligently.
+- Preserves the creator's intent and ownership.
+- Maintains consistent story state.
+- Never silently applies major creative changes.
+- Produces concepts with stronger narrative identity, originality, and sustainability.
+
+Start by inspecting the current repository and mapping the existing implementation to these requirements. Then implement the milestones in the specified order. Do not stop after producing a plan.

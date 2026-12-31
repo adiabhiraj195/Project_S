@@ -19,24 +19,26 @@ import {
   type StoryDependencyProvenance,
   type StoryDependencyStatus,
 } from "@story-engine/contracts";
-import type {
-  CreationAnalyticsEventEntity,
-  CreationAnalyticsRepository,
-  CreationArtifactEntity,
-  CreationArtifactRepository,
-  CreationDecisionEntity,
-  CreationDecisionRepository,
-  CreationMessageEntity,
-  CreationMessageRepository,
-  CreationSessionEntity,
-  CreationSessionRepository,
-  StoryChangePlanEntity,
-  StoryChangePlanRepository,
-  StoryDependencyEntity,
-  StoryDependencyRepository,
-  StoryDependencyUpsertInput,
-  UniverseCreationAuthorizationEntity,
-  UniverseCreationAuthorizationRepository,
+import {
+  buildCanonicalDecisionKey,
+  normalizeCanonicalDecisionTopic,
+  type CreationAnalyticsEventEntity,
+  type CreationAnalyticsRepository,
+  type CreationArtifactEntity,
+  type CreationArtifactRepository,
+  type CreationDecisionEntity,
+  type CreationDecisionRepository,
+  type CreationMessageEntity,
+  type CreationMessageRepository,
+  type CreationSessionEntity,
+  type CreationSessionRepository,
+  type StoryChangePlanEntity,
+  type StoryChangePlanRepository,
+  type StoryDependencyEntity,
+  type StoryDependencyRepository,
+  type StoryDependencyUpsertInput,
+  type UniverseCreationAuthorizationEntity,
+  type UniverseCreationAuthorizationRepository,
 } from "@story-engine/domain";
 import { ConflictError, NotFoundError } from "@story-engine/shared";
 import {
@@ -92,12 +94,7 @@ function asStringArray(value: unknown): string[] {
 }
 
 function normalizeDecisionTopicSlug(input: string): string {
-  const cleaned = input
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "_")
-    .replace(/^_+|_+$/g, "")
-    .slice(0, 64);
-  return cleaned || "general";
+  return normalizeCanonicalDecisionTopic(input);
 }
 
 function isUniqueConstraintError(error: unknown): boolean {
@@ -700,15 +697,25 @@ export class PrismaCreationDecisionRepository implements CreationDecisionReposit
     sessionId: string,
     update: CreativeDecisionUpdate,
   ): Promise<CreationDecisionEntity> {
-    const topicSlug = normalizeDecisionTopicSlug(update.topic);
-    const valueSlug = normalizeDecisionTopicSlug(update.value).slice(0, 80);
+    const canonicalTopic = normalizeCanonicalDecisionTopic(update.topic);
+    const safeStatus: CreativeDecisionStatus =
+      update.origin === "ai" &&
+      (update.status === "user_approved" || update.status === "user_established")
+        ? "ai_proposed"
+        : update.status;
+    const normalizedKeySuffix = update.decisionKey?.includes(":")
+      ? update.decisionKey.split(":").slice(1).join(":")
+      : null;
     const decisionKey =
-      update.decisionKey ??
-      (update.status === "user_rejected"
-        ? `${topicSlug}:rejected:${valueSlug}`
-        : `${topicSlug}:active`);
+      normalizedKeySuffix && safeStatus !== "user_rejected"
+        ? `${canonicalTopic}:${normalizedKeySuffix}`
+        : buildCanonicalDecisionKey({
+            topic: canonicalTopic,
+            value: update.value,
+            status: safeStatus,
+          });
 
-    const existing = await this.db.creationDecision.findUnique({
+    let existing = await this.db.creationDecision.findUnique({
       where: {
         sessionId_decisionKey: {
           sessionId,
@@ -717,14 +724,27 @@ export class PrismaCreationDecisionRepository implements CreationDecisionReposit
       },
     });
 
+    if (!existing && safeStatus !== "user_rejected") {
+      const candidates = await this.db.creationDecision.findMany({
+        where: {
+          sessionId,
+          status: { notIn: ["superseded", "user_rejected"] },
+        },
+        orderBy: [{ updatedAt: "desc" }],
+      });
+      existing =
+        candidates.find((row) => normalizeCanonicalDecisionTopic(row.topic) === canonicalTopic) ??
+        null;
+    }
+
     if (existing) {
       const isExistingUserProtected =
         existing.status === "user_approved" || existing.status === "user_established";
       if (
         isExistingUserProtected &&
         update.origin !== "user" &&
-        update.status !== "user_approved" &&
-        update.status !== "superseded"
+        safeStatus !== "user_approved" &&
+        safeStatus !== "superseded"
       ) {
         return mapCreationDecisionRow(existing);
       }
@@ -734,15 +754,17 @@ export class PrismaCreationDecisionRepository implements CreationDecisionReposit
 
       const changed =
         existing.value !== update.value ||
-        existing.status !== update.status ||
-        existing.origin !== update.origin;
+        existing.status !== safeStatus ||
+        existing.origin !== update.origin ||
+        existing.topic !== canonicalTopic;
 
       const row = await this.db.creationDecision.update({
         where: { id: existing.id },
         data: {
-          topic: update.topic,
+          decisionKey,
+          topic: canonicalTopic,
           value: update.value,
-          status: update.status,
+          status: safeStatus,
           origin: update.origin,
           ...(update.rationale !== undefined ? { rationale: update.rationale } : {}),
           relatedSections: toJsonValue(update.relatedSections),
@@ -770,9 +792,9 @@ export class PrismaCreationDecisionRepository implements CreationDecisionReposit
       data: {
         sessionId,
         decisionKey,
-        topic: update.topic,
+        topic: canonicalTopic,
         value: update.value,
-        status: update.status,
+        status: safeStatus,
         origin: update.origin,
         rationale: update.rationale ?? null,
         relatedSections: toJsonValue(update.relatedSections),

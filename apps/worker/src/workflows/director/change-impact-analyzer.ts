@@ -106,10 +106,148 @@ function inferChangedSeeds(params: {
   return seeds;
 }
 
-function isMajorStructuralText(text: string): boolean {
-  return /\b(remove character|kill off|write out|delete character|change antagonist|swap antagonist|replace antagonist|rewrite ending|change the ending|new ending|change world rule|break the rule|merge episode|split episode|change episode count|expand to \d+|reduce to \d+|rebuild arc|restructure)\b/i.test(
+function isArcMajorStructuralText(text: string): boolean {
+  return /\b(merge episode|split episode|change episode count|expand to \d+|reduce to \d+|rebuild arc|restructure)\b/i.test(
     text,
   );
+}
+
+function isMajorStructuralText(text: string): boolean {
+  return /\b(remove character|kill off|write out|delete character|change antagonist|swap antagonist|replace antagonist|rewrite ending|change the ending|new ending|change world rule|break the rule|rebuild the whole story|overhaul the premise|complete rewrite)\b/i.test(
+    text,
+  );
+}
+
+function isFoundationalConceptChangeText(text: string, targetSection?: string): boolean {
+  const targetLower = (targetSection ?? "").toLowerCase();
+  if (
+    targetLower === "premise" ||
+    targetLower === "protagonisthook" ||
+    targetLower === "settinghook" ||
+    targetLower === "centralconflict" ||
+    targetLower === "centralmystery" ||
+    targetLower === "genre"
+  ) {
+    return true;
+  }
+  return /\b(protagonist|main character|lead character|antagonist|central conflict|central mystery|premise|world rule|setting|genre|instead of a|swap out|rebuild the concept|change the ending|major shift)\b/i.test(
+    text,
+  );
+}
+
+function inferConceptCascadeImpactItems(params: {
+  requestedChangeText: string;
+  targetSection?: string;
+  context: CreativeContextPackage;
+}): ChangeImpactReport["impacts"] {
+  const { requestedChangeText, targetSection, context } = params;
+  const conceptArtifact = context.artifactsByType.story_concept;
+  if (!conceptArtifact) return [];
+  const lower = `${requestedChangeText} ${targetSection ?? ""}`.toLowerCase();
+  const isProtagonistShift =
+    /\b(protagonist|lead|detective|journalist|surgeon|antagonist)\b/.test(lower) ||
+    lower.includes("protagonisthook");
+  const isSettingOrGenreShift =
+    /\b(setting|world|genre|era|city|planet|sci-fi|fantasy|historical)\b/.test(lower) ||
+    lower.includes("settinghook");
+  const isConflictOrMysteryShift =
+    /\b(conflict|mystery|secret|conspiracy|villain|antagonist|premise|stakes)\b/.test(lower) ||
+    lower.includes("centralconflict") ||
+    lower.includes("centralmystery");
+
+  const dependentSections: Array<{ field: string; reason: string; level: "must_revise" | "should_review" }> =
+    [];
+  if (isProtagonistShift) {
+    dependentSections.push(
+      {
+        field: "protagonistHook",
+        reason: "Primary protagonist identity and personal flaw/drive shift directly.",
+        level: "must_revise",
+      },
+      {
+        field: "logline",
+        reason: "Logline must reflect the updated protagonist role without stale role references.",
+        level: "must_revise",
+      },
+      {
+        field: "premise",
+        reason: "Core premise hinges on how the updated protagonist enters the story.",
+        level: "must_revise",
+      },
+      {
+        field: "centralConflict",
+        reason: "Central conflict methods and antagonism must align with the protagonist's new role.",
+        level: "should_review",
+      },
+      {
+        field: "episode1Hook",
+        reason: "Opening hook scene and inciting incident depend on the updated protagonist.",
+        level: "must_revise",
+      },
+    );
+  }
+  if (isSettingOrGenreShift) {
+    dependentSections.push(
+      {
+        field: "settingHook",
+        reason: "Setting atmosphere and world rules must match the updated direction.",
+        level: "must_revise",
+      },
+      {
+        field: "premise",
+        reason: "Premise causal logic and constraints depend on the setting and genre.",
+        level: "should_review",
+      },
+      {
+        field: "episode1Hook",
+        reason: "Episode 1 opening imagery and social rules depend on setting shifts.",
+        level: "should_review",
+      },
+    );
+  }
+  if (isConflictOrMysteryShift) {
+    dependentSections.push(
+      {
+        field: "centralConflict",
+        reason: "Core dramatic opposition and conflict framing update directly.",
+        level: "must_revise",
+      },
+      {
+        field: "stakes",
+        reason: "Personal and external stakes must escalate meaningfully from the revised conflict.",
+        level: "should_review",
+      },
+      {
+        field: "episode1Hook",
+        reason: "Opening hook sets up the revised central question or conflict.",
+        level: "should_review",
+      },
+    );
+  }
+
+  const deduped = new Map<string, ChangeImpactReport["impacts"][number]>();
+  for (const dep of dependentSections) {
+    if (!deduped.has(dep.field)) {
+      deduped.set(dep.field, {
+        targetArtifactType: "story_concept",
+        targetPath: dep.field,
+        targetTitle: `Story Concept · ${dep.field}`,
+        classification: dep.level,
+        reason: dep.reason,
+        preservesApprovedCanon: conceptArtifact.status !== "approved",
+      });
+    }
+  }
+  if (context.artifactsByType.universe_creation_brief) {
+    deduped.set("universe_creation_brief", {
+      targetArtifactType: "universe_creation_brief",
+      targetTitle: context.artifactsByType.universe_creation_brief.title,
+      classification: "must_revise",
+      reason: "Existing Universe Creation Brief is built on the prior concept revision and must be regenerated/reconciled.",
+      preservesApprovedCanon: false,
+    });
+  }
+  return Array.from(deduped.values());
 }
 
 export class ChangeImpactAnalyzer {
@@ -188,7 +326,27 @@ export class ChangeImpactAnalyzer {
           `Approved episode "${ep.title}" (${ep.status}) exists and must not be silently overwritten.`,
       );
 
-    let impacts = deterministic.impacts;
+    const conceptCascadeImpacts =
+      targetArtifactType === "story_concept"
+        ? inferConceptCascadeImpactItems({
+            requestedChangeText,
+            ...(targetSection !== undefined ? { targetSection } : {}),
+            context,
+          })
+        : [];
+
+    let impacts = [...deterministic.impacts];
+    for (const ci of conceptCascadeImpacts) {
+      if (
+        !impacts.some(
+          (existing) =>
+            existing.targetArtifactType === ci.targetArtifactType &&
+            existing.targetPath === ci.targetPath,
+        )
+      ) {
+        impacts.push(ci);
+      }
+    }
     let canonConflicts = [...decisionViolations];
 
     const hasDownstreamCanonArtifacts = Boolean(
@@ -196,10 +354,20 @@ export class ChangeImpactAnalyzer {
         context.artifactsByType.character_collection ||
         context.artifactsByType.story_arc ||
         context.artifactsByType.episode_roadmap ||
-        context.artifactsByType.episode_draft,
+        context.artifactsByType.episode_draft ||
+        context.artifactsByType.universe_creation_brief ||
+        context.artifactsByType.story_concept?.status === "approved",
     );
+    const isConceptFoundationalPivot =
+      targetArtifactType === "story_concept" &&
+      isFoundationalConceptChangeText(requestedChangeText, targetSection);
 
-    if (hasDownstreamCanonArtifacts || isMajorStructuralText(requestedChangeText)) {
+    if (
+      hasDownstreamCanonArtifacts ||
+      isMajorStructuralText(requestedChangeText) ||
+      (isArcMajorStructuralText(requestedChangeText) && Boolean(context.artifactsByType.story_arc)) ||
+      isConceptFoundationalPivot
+    ) {
       try {
         const prompt = getPromptTemplate("director.impact-analyzer.v1");
         const llmImpact = await this.chatProvider.generateStructured({
@@ -210,7 +378,7 @@ export class ChangeImpactAnalyzer {
             requestedChangeText,
             targetArtifactType,
             targetSection,
-            deterministicImpacts: deterministic.impacts,
+            deterministicImpacts: impacts,
             approvedDecisions: context.decisions.userEstablishedOrApproved.map((d) => ({
               topic: d.topic,
               value: d.value,
@@ -247,14 +415,22 @@ export class ChangeImpactAnalyzer {
       canonConflicts,
       approvedEpisodeWarnings,
     });
+    const isMultiPillarStructuralConceptChange =
+      isMajorStructuralText(requestedChangeText) ||
+      (isArcMajorStructuralText(requestedChangeText) && hasDownstreamCanonArtifacts) ||
+      (isConceptFoundationalPivot &&
+        impacts.filter((i) => i.classification === "must_revise").length >= 3 &&
+        hasDownstreamCanonArtifacts);
     const scope =
-      isMajorStructuralText(requestedChangeText) && hasDownstreamCanonArtifacts
+      isMultiPillarStructuralConceptChange
         ? "major_structural"
-        : targetArtifactType === "story_concept" &&
-            !hasDownstreamCanonArtifacts &&
-            canonConflicts.length === 0
-          ? "minor_surgical"
-          : baseScope;
+        : isConceptFoundationalPivot && !hasDownstreamCanonArtifacts && canonConflicts.length === 0
+          ? "moderate_revision"
+          : targetArtifactType === "story_concept" &&
+              !hasDownstreamCanonArtifacts &&
+              canonConflicts.length === 0
+            ? "minor_surgical"
+            : baseScope;
 
     const requiresConfirmation =
       isHypothetical ||

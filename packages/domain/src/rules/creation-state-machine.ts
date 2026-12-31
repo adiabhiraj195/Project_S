@@ -36,6 +36,139 @@ import type {
   CreationSessionEntity,
 } from "../repositories.js";
 
+const CANONICAL_DECISION_TOPIC_ALIASES: Record<string, string> = {
+  central_conflict: "central_conflict",
+  centralconflict: "central_conflict",
+  core_conflict: "central_conflict",
+  main_conflict: "central_conflict",
+  primary_conflict: "central_conflict",
+  conflict: "central_conflict",
+  central_mystery: "central_mystery",
+  centralmystery: "central_mystery",
+  core_mystery: "central_mystery",
+  main_mystery: "central_mystery",
+  mystery: "central_mystery",
+  protagonist: "protagonist",
+  protagonist_hook: "protagonist",
+  protagonisthook: "protagonist",
+  protagonist_concept: "protagonist",
+  protagonistconcept: "protagonist",
+  lead_character: "protagonist",
+  main_character: "protagonist",
+  antagonist: "antagonist",
+  antagonist_concept: "antagonist",
+  antagonistconcept: "antagonist",
+  opposing_force: "antagonist",
+  villain: "antagonist",
+  setting: "setting",
+  setting_hook: "setting",
+  settinghook: "setting",
+  setting_summary: "setting",
+  settingsummary: "setting",
+  world_setting: "setting",
+  genre: "genre",
+  primary_genre: "genre",
+  subgenres: "subgenres",
+  subgenre: "subgenres",
+  sub_genre: "subgenres",
+  sub_genres: "subgenres",
+  tone: "tone",
+  mood: "tone",
+  atmosphere: "tone",
+  themes: "themes",
+  theme: "themes",
+  thematic_core: "themes",
+  narrative_perspective: "narrative_perspective",
+  narrativeperspective: "narrative_perspective",
+  pov: "narrative_perspective",
+  point_of_view: "narrative_perspective",
+  working_title: "working_title",
+  workingtitle: "working_title",
+  title: "working_title",
+  story_title: "working_title",
+  premise: "premise",
+  story_premise: "premise",
+  core_premise: "premise",
+  logline: "logline",
+  narrative_hook: "logline",
+  stakes: "stakes",
+  story_stakes: "stakes",
+  personal_stakes: "stakes",
+  target_audience: "target_audience",
+  targetaudience: "target_audience",
+  audience: "target_audience",
+  age_rating: "age_rating",
+  agerating: "age_rating",
+  rating: "age_rating",
+  content_boundaries: "content_boundaries",
+  contentboundaries: "content_boundaries",
+  exclusions: "content_boundaries",
+  content_exclusions: "content_boundaries",
+  content_guardrail: "content_boundaries",
+  target_format: "target_format",
+  targetformat: "target_format",
+  requested_format: "target_format",
+  requestedformat: "target_format",
+  output_format: "target_format",
+  format: "target_format",
+  target_duration: "target_duration",
+  targetduration: "target_duration",
+  target_duration_minutes: "target_duration",
+  targetdurationminutes: "target_duration",
+  requested_duration: "target_duration",
+  requested_duration_minutes: "target_duration",
+  duration: "target_duration",
+  target_episode_count: "target_episode_count",
+  targetepisodecount: "target_episode_count",
+  episode_count: "target_episode_count",
+  episodecount: "target_episode_count",
+  story_engine: "story_engine",
+  storyengine: "story_engine",
+  ending_policy: "ending_policy",
+  endingpolicy: "ending_policy",
+};
+
+export function normalizeCanonicalDecisionTopic(input: string): string {
+  const trimmed = input.trim();
+  if (!trimmed) return "general";
+  const withoutSuffix = trimmed.split(":")[0] ?? trimmed;
+  const snakeCased = withoutSuffix
+    .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .slice(0, 64);
+  if (!snakeCased) return "general";
+  return CANONICAL_DECISION_TOPIC_ALIASES[snakeCased] ?? snakeCased;
+}
+
+export function normalizeDecisionValueSlug(input: string): string {
+  return (
+    input
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "_")
+      .replace(/^_+|_+$/g, "")
+      .slice(0, 80) || "value"
+  );
+}
+
+export function buildCanonicalDecisionKey(params: {
+  topic: string;
+  value?: string;
+  status?: CreativeDecisionStatus;
+}): string {
+  const canonicalTopic = normalizeCanonicalDecisionTopic(params.topic);
+  if (params.status === "user_rejected") {
+    return `${canonicalTopic}:rejected:${normalizeDecisionValueSlug(params.value ?? "")}`;
+  }
+  return `${canonicalTopic}:active`;
+}
+
+export function extractCanonicalTopicFromDecisionKey(decisionKey: string, fallbackTopic?: string): string {
+  const rawPrefix = decisionKey.split(":")[0]?.trim();
+  return normalizeCanonicalDecisionTopic(rawPrefix || fallbackTopic || "general");
+}
+
 export const CREATION_STAGE_TRANSITIONS: Record<CreationStage, CreationStage[]> = {
   idea_capture: ["idea_capture", "concept_review", "concept_approval"],
   concept_review: [
@@ -938,6 +1071,7 @@ const CONCEPT_FIELD_TO_DECISION_TOPIC: ReadonlyArray<{
   relatedSections: string[];
 }> = [
   { field: "title", topic: "working_title", relatedSections: ["title"] },
+  { field: "logline", topic: "logline", relatedSections: ["logline", "premise"] },
   { field: "premise", topic: "premise", relatedSections: ["premise", "logline"] },
   { field: "genre", topic: "genre", relatedSections: ["genre", "tone"] },
   { field: "tone", topic: "tone", relatedSections: ["tone", "episode1Hook"] },
@@ -962,6 +1096,7 @@ const CONCEPT_FIELD_TO_DECISION_TOPIC: ReadonlyArray<{
     relatedSections: ["centralMystery", "centralConflict"],
   },
   { field: "stakes", topic: "stakes", relatedSections: ["stakes", "centralConflict"] },
+  { field: "themes", topic: "themes", relatedSections: ["themes", "premise"] },
   {
     field: "targetAudience",
     topic: "target_audience",
@@ -984,6 +1119,94 @@ const CONCEPT_FIELD_TO_DECISION_TOPIC: ReadonlyArray<{
   },
 ];
 
+export function buildBriefPatchFromConcept(
+  concept: StoryConceptArtifact,
+  options?: {
+    existingBrief?: CreativeBrief | null;
+    source?: "user" | "ai" | "mixed";
+    changedFields?: string[];
+    decidedAt?: string;
+  },
+): Partial<CreativeBrief> & {
+  addUserConstraints?: string[];
+  addAiProposals?: string[];
+  recordDecisions?: Array<{
+    field: string;
+    value: string;
+    source: "user" | "ai" | "mixed";
+    decidedAt?: string;
+  }>;
+} {
+  const source = options?.source ?? "mixed";
+  const changed = options?.changedFields ? new Set(options.changedFields) : null;
+  const decidedAt = options?.decidedAt ?? new Date().toISOString();
+  const recordDecisions: Array<{
+    field: string;
+    value: string;
+    source: "user" | "ai" | "mixed";
+    decidedAt?: string;
+  }> = [];
+
+  const maybeRecord = (field: string, value: string | null | undefined, conceptField: string) => {
+    const trimmed = value?.trim();
+    if (!trimmed) return;
+    if (changed && !changed.has(conceptField)) return;
+    recordDecisions.push({
+      field,
+      value: trimmed.slice(0, 2000),
+      source,
+      decidedAt,
+    });
+  };
+
+  maybeRecord("workingTitle", concept.title, "title");
+  maybeRecord("premise", concept.premise, "premise");
+  maybeRecord("genre", concept.genre, "genre");
+  maybeRecord("tone", concept.tone, "tone");
+  maybeRecord("centralConflict", concept.centralConflict, "centralConflict");
+  maybeRecord("protagonistConcept", concept.protagonistHook, "protagonistHook");
+  maybeRecord("settingSummary", concept.settingHook, "settingHook");
+  maybeRecord("centralMystery", concept.centralMystery, "centralMystery");
+  maybeRecord("stakes", concept.stakes, "stakes");
+  maybeRecord("targetAudience", concept.targetAudience, "targetAudience");
+  maybeRecord("requestedFormat", concept.targetFormat, "targetFormat");
+  if (typeof concept.targetDurationMinutes === "number") {
+    maybeRecord("requestedDurationMinutes", String(concept.targetDurationMinutes), "targetDurationMinutes");
+  }
+  if (typeof concept.targetEpisodeCount === "number") {
+    maybeRecord("targetEpisodeCount", String(concept.targetEpisodeCount), "targetEpisodeCount");
+  }
+  if (concept.contentBoundaries.ageRating) {
+    maybeRecord("ageRating", concept.contentBoundaries.ageRating, "contentBoundaries");
+  }
+
+  return {
+    workingTitle: concept.title,
+    titleHint: concept.title,
+    premise: concept.premise,
+    genre: concept.genre,
+    subgenres: concept.subgenres,
+    tone: concept.tone,
+    narrativeHook: concept.logline,
+    settingSummary: concept.settingHook,
+    protagonistConcept: concept.protagonistHook,
+    targetAudience: concept.targetAudience,
+    contentBoundaries: concept.contentBoundaries,
+    centralConflict: concept.centralConflict,
+    ...(concept.centralMystery ? { centralMystery: concept.centralMystery } : {}),
+    ...(concept.stakes ? { stakes: concept.stakes } : {}),
+    themes: concept.themes,
+    ...(concept.targetFormat ? { requestedFormat: concept.targetFormat } : {}),
+    ...(typeof concept.targetDurationMinutes === "number"
+      ? { requestedDurationMinutes: concept.targetDurationMinutes }
+      : {}),
+    ...(typeof concept.targetEpisodeCount === "number"
+      ? { targetEpisodeCount: concept.targetEpisodeCount }
+      : {}),
+    ...(recordDecisions.length > 0 ? { recordDecisions } : {}),
+  };
+}
+
 export function buildDecisionUpdatesFromConcept(params: {
   concept: StoryConceptArtifact;
   origin: CreativeDecisionOrigin;
@@ -992,7 +1215,12 @@ export function buildDecisionUpdatesFromConcept(params: {
   changedFields?: string[];
   rationale?: string;
 }): CreativeDecisionUpdate[] {
-  const { concept, origin, status, artifactRevision, changedFields, rationale } = params;
+  const { concept, origin, artifactRevision, changedFields, rationale } = params;
+  // Rule 1.4: AI proposals must never be automatically promoted to user_approved/user_established.
+  const safeStatus: CreativeDecisionStatus =
+    origin === "ai" && (params.status === "user_approved" || params.status === "user_established")
+      ? "ai_proposed"
+      : params.status;
   const changedSet = changedFields ? new Set(changedFields) : null;
   const updates: CreativeDecisionUpdate[] = [];
 
@@ -1004,12 +1232,16 @@ export function buildDecisionUpdatesFromConcept(params: {
         ? raw.trim()
         : typeof raw === "number" && Number.isFinite(raw)
           ? String(raw)
-          : "";
+          : Array.isArray(raw)
+            ? raw.filter((v): v is string => typeof v === "string" && v.trim().length > 0).join(", ")
+            : "";
     if (!normalizedVal) continue;
+    const canonicalTopic = normalizeCanonicalDecisionTopic(mapping.topic);
     updates.push({
-      topic: mapping.topic,
+      decisionKey: buildCanonicalDecisionKey({ topic: canonicalTopic, value: normalizedVal, status: safeStatus }),
+      topic: canonicalTopic,
       value: normalizedVal.slice(0, 1950),
-      status,
+      status: safeStatus,
       origin,
       relatedSections: mapping.relatedSections,
       artifactType: "story_concept",
@@ -1023,9 +1255,31 @@ export function buildDecisionUpdatesFromConcept(params: {
     (!changedSet || changedSet.has("contentBoundaries") || changedSet.has("ageRating"))
   ) {
     updates.push({
+      decisionKey: buildCanonicalDecisionKey({ topic: "age_rating", value: ageRating, status: safeStatus }),
       topic: "age_rating",
       value: ageRating.slice(0, 1950),
-      status,
+      status: safeStatus,
+      origin,
+      relatedSections: ["contentBoundaries"],
+      artifactType: "story_concept",
+      artifactRevision,
+      ...(rationale ? { rationale: rationale.trim().slice(0, 990) } : {}),
+    });
+  }
+  if (
+    concept.contentBoundaries.exclusions.length > 0 &&
+    (!changedSet || changedSet.has("contentBoundaries") || changedSet.has("exclusions"))
+  ) {
+    const exclusionsVal = concept.contentBoundaries.exclusions.join(", ");
+    updates.push({
+      decisionKey: buildCanonicalDecisionKey({
+        topic: "content_boundaries",
+        value: exclusionsVal,
+        status: safeStatus,
+      }),
+      topic: "content_boundaries",
+      value: exclusionsVal.slice(0, 1950),
+      status: safeStatus,
       origin,
       relatedSections: ["contentBoundaries"],
       artifactType: "story_concept",
@@ -1064,7 +1318,7 @@ export function findPatchDecisionViolations(params: {
       if (rejVal.length < 4) continue;
       const userExplicitlyRevisited =
         feedbackLower.includes(rejVal) &&
-        /\b(revisit|bring back|actually use|keep|restore)\b/.test(feedbackLower);
+        /\b(revisit|bring back|actually use|keep|restore|override|allow)\b/.test(feedbackLower);
       if (!userExplicitlyRevisited && serializedVal.includes(rejVal)) {
         violations.push(
           `Patch for '${patch.path}' reintroduces rejected idea '${rej.value}' (${rej.topic}).`,
@@ -1075,8 +1329,9 @@ export function findPatchDecisionViolations(params: {
     const patchTopField = patch.path.split(/[./]/).filter(Boolean)[0] ?? "";
     const matchingMapping = CONCEPT_FIELD_TO_DECISION_TOPIC.find((m) => m.field === patchTopField);
     if (matchingMapping) {
+      const canonicalMappingTopic = normalizeCanonicalDecisionTopic(matchingMapping.topic);
       const protectedMatch = protectedDecisions.find(
-        (d) => d.topic.toLowerCase() === matchingMapping.topic.toLowerCase(),
+        (d) => normalizeCanonicalDecisionTopic(d.topic) === canonicalMappingTopic,
       );
       if (protectedMatch) {
         const topicKeywords = matchingMapping.topic.split("_");
@@ -1269,38 +1524,94 @@ export function reconcileCreativeDecisions(params: {
   existingDecisions: Array<CreationDecisionEntity | CreativeDecision>;
   incomingUpdates: CreativeDecisionUpdate[];
   sourceMessageId?: string;
+  supersedeProtectedOnUserDirectedRevision?: boolean;
 }): ReconciledDecisionResult {
-  const { existingDecisions, incomingUpdates, sourceMessageId } = params;
-  const activeByTopic = new Map<string, CreationDecisionEntity | CreativeDecision>();
+  const {
+    existingDecisions,
+    incomingUpdates,
+    sourceMessageId,
+    supersedeProtectedOnUserDirectedRevision = false,
+  } = params;
+  const activeByCanonicalTopic = new Map<string, Array<CreationDecisionEntity | CreativeDecision>>();
+  const rejectedValuesByCanonicalTopic = new Map<string, Set<string>>();
+
   for (const decision of existingDecisions) {
-    if (decision.status === "superseded" || decision.status === "user_rejected") {
+    const canonicalTopic = normalizeCanonicalDecisionTopic(decision.topic);
+    if (decision.status === "user_rejected") {
+      const rejectedSet = rejectedValuesByCanonicalTopic.get(canonicalTopic) ?? new Set<string>();
+      rejectedSet.add(decision.value.trim().toLowerCase());
+      rejectedValuesByCanonicalTopic.set(canonicalTopic, rejectedSet);
       continue;
     }
-    const topicKey = decision.topic.trim().toLowerCase();
-    activeByTopic.set(topicKey, decision);
+    if (decision.status === "superseded") {
+      continue;
+    }
+    const existingList = activeByCanonicalTopic.get(canonicalTopic) ?? [];
+    existingList.push(decision);
+    activeByCanonicalTopic.set(canonicalTopic, existingList);
   }
 
   const supersededDecisionIds: string[] = [];
-  const updatesToApply: CreativeDecisionUpdate[] = [];
+  const updatesByKey = new Map<string, CreativeDecisionUpdate>();
   const normalizedCallerSourceMessageId =
     typeof sourceMessageId === "string" && sourceMessageId.trim().length > 0
       ? sourceMessageId.trim()
       : undefined;
 
   for (const update of incomingUpdates) {
-    const topicKey = update.topic.trim().toLowerCase();
-    const prior = activeByTopic.get(topicKey);
+    const canonicalTopic = normalizeCanonicalDecisionTopic(update.topic);
+    const normalizedVal = update.value.trim().toLowerCase();
+    // Never automatically promote AI-origin updates to user_approved or user_established.
+    const safeStatus: CreativeDecisionStatus =
+      update.origin === "ai" &&
+      (update.status === "user_approved" || update.status === "user_established")
+        ? "ai_proposed"
+        : update.status;
+
+    const priorList = activeByCanonicalTopic.get(canonicalTopic) ?? [];
+    const rejectedSet = rejectedValuesByCanonicalTopic.get(canonicalTopic);
+    if (
+      rejectedSet?.has(normalizedVal) &&
+      !update.allowOverrideRejected &&
+      update.origin === "ai"
+    ) {
+      // Do not re-propose an explicitly rejected direction via AI unless user overrides.
+      continue;
+    }
+
     const isAuthoritativeChange =
       update.origin === "user" ||
-      update.status === "user_approved" ||
-      update.status === "user_established";
+      safeStatus === "user_approved" ||
+      safeStatus === "user_established" ||
+      safeStatus === "superseded";
 
-    if (
-      prior &&
-      isAuthoritativeChange &&
-      prior.value.trim().toLowerCase() !== update.value.trim().toLowerCase()
-    ) {
-      supersededDecisionIds.push(prior.id);
+    const hasProtectedPrior = priorList.some(
+      (prior) =>
+        (prior.status === "user_approved" || prior.status === "user_established") &&
+        prior.value.trim().toLowerCase() !== normalizedVal,
+    );
+
+    if (hasProtectedPrior && !isAuthoritativeChange && !supersedeProtectedOnUserDirectedRevision) {
+      // Preserve user-approved/established decisions against unrequested AI proposal overwrites.
+      continue;
+    }
+
+    for (const prior of priorList) {
+      const priorVal = prior.value.trim().toLowerCase();
+      const priorCanonicalMatch = prior.topic.trim().toLowerCase() === canonicalTopic;
+      const shouldSupersede =
+        safeStatus === "user_rejected"
+          ? priorVal === normalizedVal
+          : isAuthoritativeChange
+            ? priorVal !== normalizedVal || !priorCanonicalMatch
+            : (prior.status === "ai_proposed" || prior.status === "needs_clarification") &&
+              (priorVal !== normalizedVal || !priorCanonicalMatch);
+
+      if (shouldSupersede) {
+        supersededDecisionIds.push(prior.id);
+      } else if (supersedeProtectedOnUserDirectedRevision && priorVal !== normalizedVal) {
+        supersededDecisionIds.push(prior.id);
+      }
     }
 
     const safeSourceMessageId = isValidUuidValue(update.sourceMessageId)
@@ -1310,10 +1621,28 @@ export function reconcileCreativeDecisions(params: {
       ? update.supersededByDecisionId.trim()
       : undefined;
 
-    const { sourceMessageId: _dropSourceMsg, supersededByDecisionId: _dropSuperseded, ...rest } =
-      update;
-    updatesToApply.push({
+    const decisionKey =
+      update.decisionKey ??
+      buildCanonicalDecisionKey({
+        topic: canonicalTopic,
+        value: update.value,
+        status: safeStatus,
+      });
+
+    const {
+      sourceMessageId: _dropSourceMsg,
+      supersededByDecisionId: _dropSuperseded,
+      status: _dropStatus,
+      topic: _dropTopic,
+      decisionKey: _dropKey,
+      ...rest
+    } = update;
+
+    updatesByKey.set(decisionKey, {
       ...rest,
+      decisionKey,
+      topic: canonicalTopic,
+      status: safeStatus,
       ...(safeSourceMessageId ? { sourceMessageId: safeSourceMessageId } : {}),
       ...(safeSupersededById ? { supersededByDecisionId: safeSupersededById } : {}),
     });
@@ -1321,7 +1650,7 @@ export function reconcileCreativeDecisions(params: {
 
   return {
     supersededDecisionIds: Array.from(new Set(supersededDecisionIds)),
-    updatesToApply,
+    updatesToApply: Array.from(updatesByKey.values()),
   };
 }
 

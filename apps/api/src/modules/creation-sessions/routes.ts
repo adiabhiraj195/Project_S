@@ -9,7 +9,9 @@ import {
   decideChangePlanRequestSchema,
   patchCreationArtifactRequestSchema,
   reviseCreationArtifactRequestSchema,
+  selectAlternativeRequestSchema,
   sendCreationMessageRequestSchema,
+  undoCreationMutationRequestSchema,
   uuidSchema,
   type CreationArtifactType,
   type CreationProgressEvent,
@@ -924,6 +926,108 @@ export function createCreationSessionsRouter(params: {
         if (!res.writableEnded) {
           res.end();
         }
+      });
+    }),
+  );
+
+  router.post(
+    "/creation-sessions/:sessionId/alternatives/select",
+    params.authMiddleware.requireCsrf,
+    turnLimiter,
+    asyncHandler(async (req, res) => {
+      const { user } = getAuthContext(req);
+      const sessionId = parseUuidParam(req.params["sessionId"], "sessionId");
+      const body = parseWithSchema(selectAlternativeRequestSchema, req.body);
+
+      const resolved = await creationSessionService.resolveAlternativeSelection({
+        userId: user.id,
+        sessionId,
+        request: body,
+      });
+
+      const result = await creationSessionService.addUserMessage(user.id, sessionId, {
+        content: `Apply option "${resolved.alternative.title}"`,
+        ...(body.clientMessageId ? { clientMessageId: body.clientMessageId } : {}),
+        selectedAlternative: {
+          alternativeSetId: resolved.alternativeSet.id,
+          alternativeId: resolved.alternative.id,
+          expectedRevision: resolved.activeArtifact.revision,
+        },
+      });
+
+      if (result.dto.jobEnqueued) {
+        await dispatchTurnJob(params.jobDispatcher, {
+          sessionId,
+          userId: user.id,
+          messageId: result.messageEntity.id,
+        });
+      }
+
+      const statusCode = result.dto.jobEnqueued ? 202 : 200;
+      res.status(statusCode).json({ data: result.dto });
+    }),
+  );
+
+  router.post(
+    "/creation-sessions/:sessionId/undo",
+    params.authMiddleware.requireCsrf,
+    turnLimiter,
+    asyncHandler(async (req, res) => {
+      const { user } = getAuthContext(req);
+      const sessionId = parseUuidParam(req.params["sessionId"], "sessionId");
+      const body = parseWithSchema(undoCreationMutationRequestSchema, req.body ?? {});
+
+      const outcome = await creationSessionService.undoLastArtifactMutation({
+        userId: user.id,
+        sessionId,
+        request: body,
+      });
+
+      if (!outcome.undone) {
+        if (outcome.reason === "requires_confirmation") {
+          throw new ConflictError(
+            "This concept revision has already been approved or locked for downstream creation. Pass confirmApprovedOverride=true to roll it back.",
+          );
+        }
+        throw new ConflictError("There is no previous revision available to undo.");
+      }
+
+      const restoredArtifact = outcome.restoredArtifact;
+      if (!outcome.idempotentReplay && restoredArtifact) {
+        const msgText = `Undid revision ${outcome.revertedRevision} and restored **${restoredArtifact.title}** back to its revision ${outcome.targetRevision} state (saved as revision ${restoredArtifact.revision}).`;
+        await params.uow.runInTransaction(async (tx) => {
+          await tx.creationMessages.create({
+            sessionId: outcome.session.id,
+            role: "assistant",
+            messageType: "review_prompt",
+            content: msgText,
+            structuredPayload: {
+              artifactId: restoredArtifact.id,
+              artifactType: restoredArtifact.artifactType,
+              revision: restoredArtifact.revision,
+              undoResult: {
+                undone: true,
+                revertedRevision: outcome.revertedRevision,
+                restoredFromRevision: outcome.targetRevision,
+                newRevision: restoredArtifact.revision,
+              },
+            },
+          });
+        });
+      }
+
+      res.status(200).json({
+        data: {
+          undone: outcome.undone,
+          idempotentReplay: outcome.idempotentReplay ?? false,
+          session: toCreationSessionDto(outcome.session),
+          restoredArtifact: outcome.restoredArtifact
+            ? toCreationArtifactDto(outcome.restoredArtifact)
+            : null,
+          revertedRevision: outcome.revertedRevision ?? null,
+          targetRevision: outcome.targetRevision ?? null,
+          consistencyResult: outcome.consistencyResult ?? null,
+        },
       });
     }),
   );
